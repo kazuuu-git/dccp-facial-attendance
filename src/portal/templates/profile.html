@@ -2,6 +2,8 @@
 {% block title %}Profile · DCCP Employee Portal{% endblock %}
 {% block content %}
 {% set initials = (employee.full_name.split(" ")[0][:1] ~ (employee.full_name.split(" ")[-1][:1] if employee.full_name.split(" ")|length > 1 else "")) | upper %}
+<div class="cols">
+<div class="col-main">
 <section class="card person">
   <span class="avatar" aria-hidden="true">{{ initials }}</span>
   <div>
@@ -40,7 +42,9 @@
   </div>
 </section>
 
-<section class="section">
+</div>
+<div class="col-side">
+<section class="section first-on-wide">
   <div class="section-title"><h2>My requests</h2></div>
   <div class="card">
     {% for t in tickets %}
@@ -67,4 +71,6 @@
     </form>
   </div>
 </section>
+</div>
+</div>
 {% endblock %}

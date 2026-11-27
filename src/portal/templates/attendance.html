@@ -3,13 +3,16 @@
 {% block content %}
 {% set labels = {"ok": "On time", "late": "Late / left early", "absent": "Absent", "noout": "No time-out",
                  "extra": "Not scheduled", "pending": "Upcoming", "none": "No classes"} %}
+
+
+<div class="cols">
+<div class="col-main">
 <div class="month-nav">
   <a href="/attendance?m={{ prev_m }}" aria-label="Previous month">&#8249;</a>
   <h1>{{ month_name }} {{ year }}</h1>
   {% if show_next %}<a href="/attendance?m={{ next_m }}" aria-label="Next month">&#8250;</a>
   {% else %}<span class="disabled" aria-hidden="true">&#8250;</span>{% endif %}
 </div>
-
 <section class="card">
   <div class="cal" role="grid" aria-label="{{ month_name }} {{ year }}">
     {% for wd in ["S", "M", "T", "W", "T", "F", "S"] %}<div class="wd" aria-hidden="true">{{ wd }}</div>{% endfor %}
@@ -35,8 +38,10 @@
   </div>
 </section>
 
+</div>
+<div class="col-side">
 {% if selected and detail %}
-<section class="section">
+<section class="section first-on-wide">
   <div class="section-title"><h2>{{ selected.strftime("%A, %B %d").replace(" 0", " ") }}</h2>
     {% if selected == today %}<span class="muted">Today</span>{% endif %}</div>
   <div class="card">
@@ -64,6 +69,8 @@
   </div>
 </section>
 {% endif %}
+</div>
+</div>
 
 <section class="section">
   <div class="section-title"><h2>Recent scans</h2><span class="muted">Last 14 days</span></div>
