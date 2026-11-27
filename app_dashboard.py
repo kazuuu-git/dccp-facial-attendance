@@ -59,52 +59,64 @@ def main():
         </div>
     """, unsafe_allow_html=True)
 
-    # 1. Map views to professional Google Material Icons instead of text emojis
-    menu_options = {
-        "Live Attendance Logs": {
-            "func": ui_views.render_logs_view, 
-            "icon": ":material/monitoring:"
+    # 1. Pages grouped by how often an admin uses them: daily monitoring first,
+    #    people management next, records and oversight last.
+    menu_groups = {
+        "Monitoring": {
+            "Live Attendance Logs": {
+                "func": ui_views.render_logs_view,
+                "icon": ":material/monitoring:"
+            },
+            "Tickets": {
+                "func": ui_views.render_tickets_view,
+                "icon": ":material/confirmation_number:"
+            },
         },
-        "Enroll New Employee": {
-            "func": ui_views.render_enrollment_view, 
-            "icon": ":material/person_add:"
+        "Personnel": {
+            "Manage Personnel": {
+                "func": ui_views.render_manage_personnel_view,
+                "icon": ":material/badge:"
+            },
+            "Enroll New Employee": {
+                "func": ui_views.render_enrollment_view,
+                "icon": ":material/person_add:"
+            },
         },
-        "Manage Personnel": {
-            "func": ui_views.render_manage_personnel_view,
-            "icon": ":material/badge:"
-        },
-        "Tickets": {
-            "func": ui_views.render_tickets_view,
-            "icon": ":material/confirmation_number:"
-        },
-        "Audit Log": {
-            "func": ui_views.render_audit_view,
-            "icon": ":material/history:"
-        },
-        "Export Payroll Data": {
-            "func": ui_views.render_export_view, 
-            "icon": ":material/folder_zip:"
+        "Records": {
+            "Export Attendance": {
+                "func": ui_views.render_export_view,
+                "icon": ":material/folder_zip:"
+            },
+            "Audit Log": {
+                "func": ui_views.render_audit_view,
+                "icon": ":material/history:"
+            },
         },
     }
+    menu_options = {name: config for group in menu_groups.values() for name, config in group.items()}
 
-    if "current_view" not in st.session_state:
+    if st.session_state.get("current_view") not in menu_options:
         st.session_state.current_view = "Live Attendance Logs"
-
-    st.sidebar.markdown("<p style='color: inherit; opacity: 0.7; font-size: 0.9rem; margin-bottom: 5px;'>Navigation</p>", unsafe_allow_html=True)
 
     # Pending ticket count shown next to the Tickets button.
     pending_tickets = len(AttendanceDatabase().list_tickets(status="PENDING"))
 
     # 2. Apply the 'icon' parameter directly to the buttons
-    for view_name, config in menu_options.items():
-        is_active = (st.session_state.current_view == view_name)
-        button_type = "primary" if is_active else "secondary"
-        label = f"{view_name} ({pending_tickets})" if view_name == "Tickets" and pending_tickets else view_name
+    for group_name, group in menu_groups.items():
+        st.sidebar.markdown(
+            f"<p style='color: inherit; opacity: 0.7; font-size: 0.8rem; font-weight: 600; "
+            f"letter-spacing: 0.04em; text-transform: uppercase; margin: 10px 0 4px 0;'>{group_name}</p>",
+            unsafe_allow_html=True,
+        )
+        for view_name, config in group.items():
+            is_active = (st.session_state.current_view == view_name)
+            button_type = "primary" if is_active else "secondary"
+            label = f"{view_name} ({pending_tickets})" if view_name == "Tickets" and pending_tickets else view_name
 
-        if st.sidebar.button(label, icon=config["icon"], type=button_type, use_container_width=True,
-                             key=f"nav_{view_name}"):
-            st.session_state.current_view = view_name
-            st.rerun()
+            if st.sidebar.button(label, icon=config["icon"], type=button_type, use_container_width=True,
+                                 key=f"nav_{view_name}"):
+                st.session_state.current_view = view_name
+                st.rerun()
 
     st.sidebar.markdown("---")
     st.sidebar.subheader("⚙️ Testing Controls")
