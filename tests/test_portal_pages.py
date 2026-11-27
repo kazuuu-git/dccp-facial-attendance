@@ -111,6 +111,32 @@ class TestPages(PortalPagesCase):
         self.assertEqual(self.db.get_employee("TEST-I01")["email"], "test-i01@example.com",
                          "details only change after HR approves")
 
+    def test_appearance_choice_is_remembered(self):
+        browser = self.sign_in("TEST-N01")
+        _, _, page = browser.get("/profile")
+        self.assertIn("Appearance", page)
+        self.assertIn('<html lang="en">', page, "System by default: no forced theme")
+        csrf = browser.csrf("/profile")
+        status, headers, _ = browser.post("/appearance", {"csrf": csrf, "theme": "dark"})
+        self.assertEqual((status, headers["location"]), (303, "/profile"))
+        for path in ("/home", "/attendance", "/schedule", "/profile"):
+            _, _, page = browser.get(path)
+            self.assertIn('<html lang="en" data-theme="dark">', page, path)
+        browser.post("/appearance", {"csrf": csrf, "theme": "light"})
+        self.assertIn('data-theme="light"', browser.get("/home")[2])
+        browser.post("/appearance", {"csrf": csrf, "theme": "system"})
+        self.assertIn('<html lang="en">', browser.get("/home")[2])
+        browser.post("/appearance", {"csrf": csrf, "theme": "<script>"})
+        self.assertNotIn("<script>", browser.get("/home")[2], "unknown values are ignored")
+        self.assertEqual(browser.post("/appearance", {"csrf": "bad", "theme": "dark"})[0], 403)
+
+    def test_avatar_initials(self):
+        from src.portal.app import initials
+        self.assertEqual(initials("Test Faculty One (MLS)"), "TO")
+        self.assertEqual(initials("Juan dela Cruz"), "JC")
+        self.assertEqual(initials("Maria"), "M")
+        self.assertEqual(initials(""), "?")
+
     def test_other_employees_data_never_shown(self):
         _, _, page = self.sign_in("TEST-F01").get("/profile")
         self.assertNotIn("TEST-F02", page)

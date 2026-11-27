@@ -1,7 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Profile · DCCP Employee Portal{% endblock %}
 {% block content %}
-{% set initials = (employee.full_name.split(" ")[0][:1] ~ (employee.full_name.split(" ")[-1][:1] if employee.full_name.split(" ")|length > 1 else "")) | upper %}
 <header class="page-head">
   <div class="eyebrow">Account</div>
   <h1>Profile</h1>
@@ -63,6 +62,20 @@
     {% else %}
     <div class="empty">No requests yet.</div>
     {% endfor %}
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-title"><h2>Appearance</h2></div>
+  <div class="card">
+    <form method="post" action="/appearance" class="seg" aria-label="Theme">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% for value, label in [("system", "System"), ("light", "Light"), ("dark", "Dark")] %}
+      <button type="submit" name="theme" value="{{ value }}" class="{{ 'on' if (theme or 'system') == value }}"
+              aria-pressed="{{ 'true' if (theme or 'system') == value else 'false' }}">{{ label }}</button>
+      {% endfor %}
+    </form>
+    <p class="muted small mt-8">System follows your phone or computer setting.</p>
   </div>
 </section>
 

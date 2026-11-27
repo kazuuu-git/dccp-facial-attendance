@@ -38,6 +38,8 @@ from src.database.db_manager import AttendanceDatabase
 
 HERE = Path(__file__).resolve().parent
 COOKIE = "dccp_portal"
+THEME_COOKIE = "dccp_theme"
+THEMES = ("system", "light", "dark")
 templates = Jinja2Templates(directory=str(HERE / "templates"))
 
 # Day status -> CSS class used by the attendance calendar.
@@ -98,6 +100,8 @@ def _signed_in(request: Request) -> Optional[str]:
 def _page(request: Request, name: str, **context) -> Response:
     token = request.cookies.get(COOKIE)
     context.setdefault("csrf", _csrf(token) if token else "")
+    theme = request.cookies.get(THEME_COOKIE, "system")
+    context.setdefault("theme", theme if theme in THEMES else "system")
     return templates.TemplateResponse(request, name, context)
 
 
@@ -255,6 +259,14 @@ async def schedule(request: Request):
 PROFILE_FIELDS = [("full_name", "Full name"), ("email", "Email"), ("contact_number", "Contact number")]
 
 
+def initials(full_name: str) -> str:
+    """'Juan dela Cruz' -> 'JC'; words not starting with a letter (e.g. '(MLS)') are skipped."""
+    words = [w for w in (full_name or "").split() if w[:1].isalpha()]
+    if not words:
+        return "?"
+    return (words[0][0] + (words[-1][0] if len(words) > 1 else "")).upper()
+
+
 async def profile(request: Request):
     emp_id, redirect = _require(request)
     if redirect:
@@ -278,8 +290,25 @@ async def profile(request: Request):
         data = _data(request, emp_id)
     account = _accounts(request).get(emp_id) or {}
     return _page(request, "profile.html", tab="profile", employee=data.employee, tickets=data.tickets(),
+                 initials=initials((data.employee or {}).get("full_name", "")),
                  fields=PROFILE_FIELDS, values=values or data.employee, message=message, error=error, reason=reason,
                  last_login=account.get("last_login_at"), field_labels=dict(PROFILE_FIELDS + [("category", "Category")]))
+
+
+async def appearance(request: Request):
+    """Saves the chosen theme (System / Light / Dark) in a cookie for this browser."""
+    emp_id, redirect = _require(request)
+    if redirect:
+        return redirect
+    form = await request.form()
+    if not _csrf_ok(request, form):
+        return PlainTextResponse("Your session expired. Please reload the page.", status_code=403)
+    theme = str(form.get("theme", "system"))
+    response = RedirectResponse("/profile", status_code=303)
+    if theme in THEMES:
+        response.set_cookie(THEME_COOKIE, theme, max_age=365 * 86400, httponly=True, samesite="lax",
+                            secure=request.url.scheme == "https", path="/")
+    return response
 
 
 def create_app(db_path: Optional[str] = None) -> Starlette:
@@ -294,6 +323,7 @@ def create_app(db_path: Optional[str] = None) -> Starlette:
             Route("/attendance/dtr.csv", dtr_csv),
             Route("/schedule", schedule),
             Route("/profile", profile, methods=["GET", "POST"]),
+            Route("/appearance", appearance, methods=["POST"]),
             Mount("/static", StaticFiles(directory=str(HERE / "static")), name="static"),
         ],
         middleware=[Middleware(SecurityHeaders)],

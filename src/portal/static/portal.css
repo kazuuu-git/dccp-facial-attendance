@@ -14,8 +14,9 @@
   --btn: #2563eb; --btn-ink: #ffffff;
   --radius: 10px; --radius-sm: 8px;
 }
+/* Dark: follows the device unless the employee chose Light or Dark in Profile > Appearance. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #0e1117; --card: #0e1117; --ink: #fafafa; --muted: #a3a8b8; --line: #2b2e38; --soft: #1a1c24;
     --side: #262730;
     --hero: #262730; --hero-ink: #fafafa; --hero-muted: #a3a8b8; --hero-line: #33343e;
@@ -26,6 +27,17 @@
     --extra: #60a5fa; --extra-soft: rgba(37, 99, 235, .16); --pending: #8c90a0; --today: #ca9a00;
     --btn: #2563eb; --btn-ink: #ffffff;
   }
+}
+:root[data-theme="dark"] {
+  --bg: #0e1117; --card: #0e1117; --ink: #fafafa; --muted: #a3a8b8; --line: #2b2e38; --soft: #1a1c24;
+  --side: #262730;
+  --hero: #262730; --hero-ink: #fafafa; --hero-muted: #a3a8b8; --hero-line: #33343e;
+  --brand: #2563eb; --brand-hover: #1d4ed8; --brand-ink: #ffffff;
+  --accent: #60a5fa; --accent-soft: rgba(96, 165, 250, .14);
+  --ok: #4ade80; --ok-soft: rgba(22, 163, 74, .16); --late: #fbbf24; --late-soft: rgba(217, 119, 6, .18);
+  --absent: #f87171; --absent-soft: rgba(220, 38, 38, .16); --noout: #c084fc; --noout-soft: rgba(147, 51, 234, .16);
+  --extra: #60a5fa; --extra-soft: rgba(37, 99, 235, .16); --pending: #8c90a0; --today: #ca9a00;
+  --btn: #2563eb; --btn-ink: #ffffff;
 }
 
 * { box-sizing: border-box; }
@@ -283,3 +295,11 @@ body.no-nav .page { min-height: 100vh; display: flex; flex-direction: column; ju
 .mt-8 { margin: 8px 0 0; }
 .mt-14 { margin-top: 14px; }
 .lead { margin: 0 2px 14px; }
+
+/* Appearance choice (Profile) */
+.seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; background: var(--soft); padding: 4px;
+  border-radius: 10px; }
+.seg button { border: 0; border-radius: 8px; padding: 9px 6px; background: transparent; color: var(--muted);
+  font-weight: 600; font-size: .9rem; }
+.seg button:hover { color: var(--ink); }
+.seg button.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
