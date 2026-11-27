@@ -1,0 +1,224 @@
+"""
+Test data for demos and team testing: load it, clear it, load it again.
+
+Everything created here uses employee IDs starting with TEST- so it can be
+removed without touching real records:
+- 6 test employees (3 Faculty Member, 2 Non-Teaching Personnel, 1 IT Administrator)
+  with random face embeddings that cannot match a real face;
+- own schedules for two faculty members (one is a split MLS timetable with a
+  Saturday class); the others follow their category template;
+- about 30 days of attendance generated from those schedules, with a mix of
+  on-time, late, early departure, missing time-out and absent;
+- blocked attempts, including a recent burst that raises a security alert;
+- example ticket requests.
+
+Loading again first clears the previous test data, so the dates move up to today.
+The audit log keeps one entry for each load and clear (it is never edited).
+
+Command line:
+    python -m src.database.test_data --load
+    python -m src.database.test_data --clear
+"""
+
+import random
+from datetime import date, datetime, timedelta, timezone
+from typing import Dict, List, Optional
+
+import numpy as np
+
+from src.database import schedule_rules
+from src.database.db_manager import EMPLOYEE_CATEGORIES, SYSTEM_ACTOR, AttendanceDatabase
+
+TEST_PREFIX = "TEST-"
+_GLOB = TEST_PREFIX + "*"  # case-sensitive match in SQLite
+FACULTY, NON_TEACHING, IT_ADMIN = EMPLOYEE_CATEGORIES
+LOG_TIME = "%I:%M:%S %p"
+
+# Split timetable with a Saturday class and back-to-back Friday blocks.
+MLS_SCHEDULE = [
+    ("Tue", "07:30", "08:30", "MLS 315 (R206)"),
+    ("Thu", "07:30", "08:30", "MLS 315 (R206)"),
+    ("Sat", "07:30", "08:30", "MLS 315 (R206)"),
+    ("Tue", "10:30", "13:30", "MLS 313L (A414A)"),
+    ("Mon", "15:30", "16:30", "MLS 313 (A403)"),
+    ("Wed", "15:30", "16:30", "MLS 313 (A403)"),
+    ("Fri", "15:30", "16:30", "MLS 313 (A403)"),
+    ("Fri", "16:30", "19:30", "MLS 315L (A204A)"),
+]
+IT_SCHEDULE = [
+    ("Mon", "09:00", "10:30", "IT 101 (R204)"),
+    ("Wed", "09:00", "10:30", "IT 101 (R204)"),
+    ("Fri", "09:00", "10:30", "IT 101 (R204)"),
+    ("Tue", "13:00", "16:00", "IT 101L (Lab 2)"),
+    ("Thu", "13:00", "16:00", "IT 101L (Lab 2)"),
+]
+
+# employee_id, name, category, own schedule (None = category template),
+# behaviour: chance of late arrival, absence, early departure, forgotten time-out.
+TEST_EMPLOYEES = [
+    ("TEST-F01", "Test Faculty One (MLS)", FACULTY, MLS_SCHEDULE, (0.10, 0.05, 0.05, 0.05)),
+    ("TEST-F02", "Test Faculty Two (IT)", FACULTY, IT_SCHEDULE, (0.30, 0.08, 0.10, 0.10)),
+    ("TEST-F03", "Test Faculty Three", FACULTY, None, (0.05, 0.03, 0.03, 0.03)),
+    ("TEST-N01", "Test Staff One", NON_TEACHING, None, (0.15, 0.05, 0.05, 0.05)),
+    ("TEST-N02", "Test Staff Two", NON_TEACHING, None, (0.35, 0.10, 0.15, 0.10)),
+    ("TEST-I01", "Test IT Admin One", IT_ADMIN, None, (0.08, 0.03, 0.05, 0.03)),
+]
+
+
+def _utc(dt: datetime) -> str:
+    """Local naive datetime -> UTC text, matching SQLite CURRENT_TIMESTAMP."""
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _blocks(rows: List[dict], employee_id: str, category: str, day: date) -> List[dict]:
+    return schedule_rules.effective_blocks(rows, employee_id, category, day)[1]
+
+
+def clear_test_data(db: AttendanceDatabase, actor: str = SYSTEM_ACTOR) -> Dict[str, int]:
+    """Removes every TEST- employee and their logs, schedules, tickets and alert acknowledgements."""
+    with db._write_transaction() as cursor:
+        counts = {}
+        for key, sql in (
+            ("logs_removed", "DELETE FROM logs WHERE employee_id GLOB ?;"),
+            ("tickets_removed", "DELETE FROM tickets WHERE employee_id GLOB ?;"),
+            ("schedule_blocks_removed",
+             f"DELETE FROM schedule_blocks WHERE owner_type = '{schedule_rules.OWNER_EMPLOYEE}' AND owner_id GLOB ?;"),
+            ("alert_acks_removed", "DELETE FROM alert_acks WHERE alert_key GLOB ?;"),
+            ("employees_removed", "DELETE FROM employees WHERE employee_id GLOB ?;"),
+        ):
+            counts[key] = cursor.execute(sql, (_GLOB,)).rowcount
+        if any(counts.values()):
+            db._write_audit(cursor, actor, "TEST_DATA_CLEARED", TEST_PREFIX + "*", counts)
+    return counts
+
+
+def has_test_data(db: AttendanceDatabase) -> bool:
+    conn = db._get_connection()
+    try:
+        return conn.execute("SELECT 1 FROM employees WHERE employee_id GLOB ? LIMIT 1;", (_GLOB,)).fetchone() is not None
+    finally:
+        conn.close()
+
+
+def load_test_data(
+    db: AttendanceDatabase, actor: str = SYSTEM_ACTOR, days: int = 30,
+    now: Optional[datetime] = None, seed: int = 2026,
+) -> Dict[str, int]:
+    """
+    Replaces any previous test data with fresh test data covering the last
+    `days` days up to `now`. Only blocks that have started by `now` get scans.
+    Returns counts of what was created.
+    """
+    now = (now or datetime.now()).replace(microsecond=0)
+    rng = random.Random(seed)
+    emb_rng = np.random.default_rng(seed)
+    clear_test_data(db, actor=actor)
+
+    first_day = now.date() - timedelta(days=days - 1)
+    enrolled_at = datetime.combine(first_day - timedelta(days=1), datetime.min.time()).replace(hour=8)
+    logs = []
+
+    with db._write_transaction() as cursor:
+        # 1. Employees (random unit embeddings: similarity to any real face is ~0).
+        for i, (emp_id, name, category, _, _) in enumerate(TEST_EMPLOYEES):
+            emb = emb_rng.standard_normal(512).astype(np.float32)
+            emb /= np.linalg.norm(emb)
+            cursor.execute(
+                "INSERT INTO employees (employee_id, full_name, embedding, category, email, contact_number, "
+                "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?);",
+                (emp_id, name, emb.tobytes(), category, f"{emp_id.lower()}@example.com",
+                 f"0917 555 01{i:02d}", _utc(enrolled_at), enrolled_at.strftime("%Y-%m-%d %H:%M:%S")),
+            )
+
+        # 2. Own schedules for the faculty members that have one.
+        for emp_id, _, _, schedule, _ in TEST_EMPLOYEES:
+            for block in schedule_rules.normalize_blocks(
+                    [{"day": d, "start": s, "end": e, "label": l} for d, s, e, l in schedule or []]):
+                cursor.execute(
+                    "INSERT INTO schedule_blocks (owner_type, owner_id, weekday, start, end, label) "
+                    "VALUES (?, ?, ?, ?, ?, ?);",
+                    (schedule_rules.OWNER_EMPLOYEE, emp_id, block["weekday"], block["start"], block["end"],
+                     block["label"]),
+                )
+        rows = [dict(r) for r in cursor.execute(
+            "SELECT owner_type, owner_id, weekday, start, end, label, valid_from, valid_to FROM schedule_blocks;"
+        ).fetchall()]
+
+        # 3. Attendance generated from each schedule.
+        day = first_day
+        while day <= now.date():
+            for emp_id, _, category, _, (p_late, p_absent, p_early, p_forgot) in TEST_EMPLOYEES:
+                for block in _blocks(rows, emp_id, category, day):
+                    start, end = schedule_rules.block_window(block, day)
+                    if rng.random() < p_absent:
+                        continue
+                    if rng.random() < p_late:
+                        t_in = start + timedelta(minutes=rng.randint(17, 45))
+                    else:
+                        t_in = start - timedelta(minutes=rng.randint(0, 20))
+                    if t_in > now:
+                        continue  # not arrived yet
+                    t_in += timedelta(seconds=rng.randint(0, 59))
+                    t_out = None
+                    if rng.random() >= p_forgot:
+                        if rng.random() < p_early:
+                            t_out = end - timedelta(minutes=rng.randint(20, 50))
+                        else:
+                            t_out = end + timedelta(minutes=rng.randint(0, 10))
+                        t_out += timedelta(seconds=rng.randint(0, 59))
+                        if t_out > now or t_out <= t_in:
+                            t_out = None
+                    last = t_out or t_in
+                    logs.append((emp_id, day.isoformat(), t_in.strftime(LOG_TIME),
+                                 t_out.strftime(LOG_TIME) if t_out else "--", "Passed",
+                                 round(rng.uniform(0.86, 0.99), 2), round(rng.uniform(0.62, 0.92), 2),
+                                 last.strftime("%Y-%m-%d %H:%M:%S"), _utc(t_in)))
+            # A few scattered blocked attempts.
+            if rng.random() < 0.25:
+                who = rng.choice(TEST_EMPLOYEES)[0]
+                at = datetime.combine(day, datetime.min.time()) + timedelta(hours=rng.randint(7, 17),
+                                                                            minutes=rng.randint(0, 59))
+                if at <= now:
+                    logs.append(_blocked(who, at, rng))
+            day += timedelta(days=1)
+
+        # A recent burst of blocked attempts (raises a security alert).
+        burst_start = now - timedelta(hours=3)
+        for minutes in (0, 2, 5, 7):
+            logs.append(_blocked("TEST-N02", burst_start + timedelta(minutes=minutes), rng))
+
+        cursor.executemany(
+            "INSERT INTO logs (employee_id, date, time_in, time_out, spoof_status, liveness_score, "
+            "similarity_score, last_event_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
+            logs,
+        )
+        counts = {
+            "employees": len(TEST_EMPLOYEES),
+            "schedules": sum(1 for e in TEST_EMPLOYEES if e[3]),
+            "log_rows": len(logs),
+            "days": days,
+        }
+        db._write_audit(cursor, actor, "TEST_DATA_LOADED", TEST_PREFIX + "*", counts)
+
+    counts["tickets"] = len(db.create_example_tickets(
+        actor=actor, employee_ids=[e[0] for e in TEST_EMPLOYEES]))
+    return counts
+
+
+def _blocked(employee_id: str, at: datetime, rng: random.Random) -> tuple:
+    score = rng.uniform(0.02, 0.35)
+    return (employee_id, at.date().isoformat(), "--", "--", f"Failed (Spoof Detected, Score: {score:.2f})",
+            round(score, 2), 0.0, at.strftime("%Y-%m-%d %H:%M:%S"), _utc(at))
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Load or clear DCCP test data (TEST- employees).")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--load", action="store_true", help="Replace test data with fresh test data")
+    group.add_argument("--clear", action="store_true", help="Remove all test data")
+    args = parser.parse_args()
+    database = AttendanceDatabase()
+    result = load_test_data(database) if args.load else clear_test_data(database)
+    print(("Loaded" if args.load else "Cleared") + f" test data in {database.db_path}: {result}")

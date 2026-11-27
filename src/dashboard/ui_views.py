@@ -55,6 +55,8 @@ AUDIT_ACTION_LABELS = {
     "SCHEDULE_UPDATED": "Employee schedule saved",
     "SCHEDULE_REMOVED": "Employee schedule removed",
     "SCHEDULE_TEMPLATE_UPDATED": "Category schedule template saved",
+    "TEST_DATA_LOADED": "Test data loaded",
+    "TEST_DATA_CLEARED": "Test data cleared",
 }
 
 

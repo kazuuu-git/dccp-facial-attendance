@@ -26,7 +26,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Tuple
 
 import numpy as np
 
@@ -598,16 +598,20 @@ class AttendanceDatabase:
             })
         return ticket_id
 
-    def create_example_tickets(self, actor: str = SYSTEM_ACTOR, limit: int = 4) -> List[int]:
+    def create_example_tickets(
+        self, actor: str = SYSTEM_ACTOR, limit: int = 4, employee_ids: Optional[Iterable[str]] = None,
+    ) -> List[int]:
         """
         Files sample change requests (for demos and testing) for up to `limit`
         enrolled employees who have no pending request yet, one kind each:
         email, contact number, name correction, category change. Reasons start
         with "EXAMPLE:". Each is an ordinary pending ticket (audited, approvable).
-        Returns the new ticket ids.
+        Returns the new ticket ids. `employee_ids` limits it to those employees.
         """
         pending = {t["employee_id"] for t in self.list_tickets(status=TICKET_PENDING)}
-        candidates = [e for e in self.list_employees() if e["employee_id"] not in pending][:limit]
+        allowed = set(employee_ids) if employee_ids is not None else None
+        candidates = [e for e in self.list_employees() if e["employee_id"] not in pending
+                      and (allowed is None or e["employee_id"] in allowed)][:limit]
         created = []
         for i, emp in enumerate(candidates):
             name = (emp["full_name"] or emp["employee_id"]).strip()

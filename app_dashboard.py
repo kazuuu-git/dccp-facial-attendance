@@ -1,5 +1,6 @@
 import streamlit as st
 from src.dashboard import ui_views
+from src.database import test_data
 from src.database.db_manager import AttendanceDatabase
 
 st.set_page_config(
@@ -137,9 +138,31 @@ def main():
     st.sidebar.markdown("---")
     st.sidebar.subheader("⚙️ Testing Controls")
     
-    with st.sidebar.expander("Example Data"):
-        st.caption("Files sample change requests (marked EXAMPLE) for up to 4 enrolled employees, "
-                   "to try the Tickets page. Approving one really changes that employee's details.")
+    with st.sidebar.expander("Test Data"):
+        st.caption("Adds 6 TEST- employees with schedules (including a weekly class timetable), "
+                   "30 days of attendance, blocked attempts and tickets. Real records are not touched. "
+                   "Loading again refreshes the dates to today.")
+        if st.button("Load Test Data", icon=":material/dataset:", use_container_width=True, key="load_test_data"):
+            result = test_data.load_test_data(AttendanceDatabase(), actor=ui_views.DASHBOARD_ACTOR)
+            st.session_state["schedules_flash"] = (
+                f"Loaded test data: {result['employees']} TEST- employees, {result['log_rows']} log rows, "
+                f"{result['tickets']} tickets. TEST-F01 has a weekly class timetable."
+            )
+            st.session_state.current_view = "Schedules"
+            st.session_state["schedule_employee"] = "TEST-F01 — " + test_data.TEST_EMPLOYEES[0][1]
+            st.rerun()
+        if st.button("Clear Test Data", icon=":material/delete:", use_container_width=True, key="clear_test_data"):
+            removed = test_data.clear_test_data(AttendanceDatabase(), actor=ui_views.DASHBOARD_ACTOR)
+            st.session_state["test_data_flash"] = (
+                f"Removed {removed['employees_removed']} TEST- employees and {removed['logs_removed']} log rows."
+                if removed.get("employees_removed") else "There is no test data to clear."
+            )
+            st.rerun()
+        flash = st.session_state.pop("test_data_flash", None)
+        if flash:
+            st.info(flash)
+        st.caption("Example tickets: sample change requests (marked EXAMPLE) for up to 4 employees. "
+                   "Approving one really changes that employee's details.")
         if st.button("Add Example Tickets", icon=":material/confirmation_number:", use_container_width=True,
                      key="add_example_tickets"):
             created = AttendanceDatabase().create_example_tickets(actor=ui_views.DASHBOARD_ACTOR)
