@@ -7,6 +7,13 @@ st.set_page_config(
     page_title="HR Admin Dashboard | DCCP",
     layout="wide",
     initial_sidebar_state="expanded",
+    # With toolbarMode = "minimal" (.streamlit/config.toml) the top-right menu
+    # shows only these items plus the light/dark/system theme picker.
+    menu_items={
+        "About": "**DCCP AI Facial Attendance System** — HR Admin Dashboard.\n\n"
+                 "Facial recognition with passive liveness detection, schedules, analytics "
+                 "and the Daily Time Record.",
+    },
 )
 
 def main():
