@@ -16,6 +16,7 @@ from src.database.db_manager import (
     TICKET_REJECTED,
     AttendanceDatabase,
 )
+from src.database import schedule_rules
 from src.liveness.anti_spoof import PassiveLivenessEngine
 from src.recognition.matcher import FaceRecognitionEngine
 
@@ -50,6 +51,9 @@ AUDIT_ACTION_LABELS = {
     "EMPLOYEES_CLEARED": "All employees cleared",
     "DATABASE_RESET": "Database reset",
     "ALERT_ACKNOWLEDGED": "Security alert acknowledged",
+    "SCHEDULE_UPDATED": "Employee schedule saved",
+    "SCHEDULE_REMOVED": "Employee schedule removed",
+    "SCHEDULE_TEMPLATE_UPDATED": "Category schedule template saved",
 }
 
 
@@ -707,6 +711,208 @@ def render_audit_view():
                  hide_index=True, use_container_width=True)
 
 
+# ---------------------------------------------------------------- schedules
+
+SCHEDULE_COLUMNS = ["Day", "Start", "End", "Label"]
+SCHEDULE_CSV_EXAMPLE = (
+    "employee_id,day,start,end,label,valid_from,valid_to\n"
+    "DCCP-1001,Mon,07:30,08:50,IT 101 Room 204,2026-08-12,2026-12-20\n"
+    "DCCP-1001,Mon,15:30,17:00,IT 205 Room 301,2026-08-12,2026-12-20\n"
+    "DCCP-1001,Wed,07:30,08:50,IT 101 Room 204,2026-08-12,2026-12-20\n"
+)
+
+
+def _blocks_frame(blocks):
+    return pd.DataFrame(
+        [{"Day": schedule_rules.WEEKDAYS[b["weekday"]], "Start": schedule_rules.parse_hhmm(b["start"]),
+          "End": schedule_rules.parse_hhmm(b["end"]), "Label": b.get("label") or ""} for b in blocks],
+        columns=SCHEDULE_COLUMNS,
+    )
+
+
+def _frame_to_blocks(frame):
+    blocks = []
+    for row in frame.to_dict("records"):
+        if not row.get("Day") or row.get("Start") is None or row.get("End") is None:
+            continue
+        if pd.isna(row.get("Start")) or pd.isna(row.get("End")):
+            continue
+        blocks.append({"day": row["Day"], "start": row["Start"], "end": row["End"], "label": row.get("Label") or ""})
+    return blocks
+
+
+def _schedule_editor(frame, key):
+    return st.data_editor(
+        frame,
+        key=key,
+        num_rows="dynamic",
+        hide_index=True,
+        use_container_width=True,
+        column_config={
+            "Day": st.column_config.SelectboxColumn("Day", options=schedule_rules.WEEKDAYS, required=True),
+            "Start": st.column_config.TimeColumn("Start", format="hh:mm a", step=300, required=True),
+            "End": st.column_config.TimeColumn("End", format="hh:mm a", step=300, required=True),
+            "Label": st.column_config.TextColumn("Label (subject, room, ...)"),
+        },
+    )
+
+
+def render_schedules_view():
+    inject_custom_css()
+    _header(
+        "Schedules",
+        "Weekly class and work schedules used for late, undertime and absence reports and for the "
+        "Daily Time Record. Employees follow their category's template unless they have their own schedule.",
+    )
+    _show_flash("schedules_flash")
+    st.caption(
+        "Blocks labelled SAMPLE are placeholders. Replace them with DCCP's actual schedules "
+        "(edit below or import a CSV)."
+    )
+
+    db = AttendanceDatabase()
+    rows = db.list_schedule_rows()
+    employees = db.list_employees()
+
+    tab_emp, tab_tpl, tab_csv = st.tabs(["Employee schedules", "Category templates", "Import CSV"])
+
+    with tab_emp:
+        if not employees:
+            st.info("No employees are enrolled yet.")
+        else:
+            emp_id = _choice_id(st.selectbox("Employee", _employee_choices(employees), key="schedule_employee"))
+            emp = db.get_employee(emp_id) if emp_id else None
+            if emp:
+                own = [r for r in rows if r["owner_type"] == schedule_rules.OWNER_EMPLOYEE and r["owner_id"] == emp_id]
+                template = [r for r in rows if r["owner_type"] == schedule_rules.OWNER_TEMPLATE
+                            and r["owner_id"] == emp["category"]]
+                if own:
+                    period = (f"{own[0]['valid_from'] or 'start'} to {own[0]['valid_to'] or 'no end date'}")
+                    st.success(f"{emp_id} has their own schedule ({len(own)} blocks), valid {period}.")
+                elif emp["category"]:
+                    st.info(f"{emp_id} follows the **{md_escape(emp['category'])}** template. Edit below and save "
+                            "to give them their own schedule.")
+                else:
+                    st.warning(f"{emp_id} has no category, so no template applies. Set their category in "
+                               "Manage Personnel or give them their own schedule here.")
+                edited = _schedule_editor(_blocks_frame(own or template), key=f"schedule_editor_{emp_id}")
+                col_from, col_to = st.columns(2)
+                with col_from:
+                    valid_from = st.date_input("Valid from (optional, e.g. semester start)",
+                                               value=pd.to_datetime(own[0]["valid_from"]).date()
+                                               if own and own[0]["valid_from"] else None,
+                                               key=f"schedule_from_{emp_id}")
+                with col_to:
+                    valid_to = st.date_input("Valid to (optional, e.g. semester end)",
+                                             value=pd.to_datetime(own[0]["valid_to"]).date()
+                                             if own and own[0]["valid_to"] else None,
+                                             key=f"schedule_to_{emp_id}")
+                col_save, col_clear = st.columns(2)
+                with col_save:
+                    if st.button("Save as this employee's schedule", type="primary", use_container_width=True,
+                                 key=f"schedule_save_{emp_id}"):
+                        try:
+                            db.save_employee_schedule(
+                                emp_id, _frame_to_blocks(edited),
+                                valid_from.isoformat() if valid_from else None,
+                                valid_to.isoformat() if valid_to else None,
+                                actor=DASHBOARD_ACTOR,
+                            )
+                            st.session_state["schedules_flash"] = f"Saved {emp_id}'s schedule."
+                            st.rerun()
+                        except (ValueError, KeyError) as e:
+                            st.error(f"Could not save: {e}")
+                with col_clear:
+                    if own and st.button("Remove own schedule (use category template)", use_container_width=True,
+                                         key=f"schedule_clear_{emp_id}"):
+                        db.clear_employee_schedule(emp_id, actor=DASHBOARD_ACTOR)
+                        st.session_state["schedules_flash"] = f"{emp_id} now follows the category template."
+                        st.rerun()
+
+    with tab_tpl:
+        category = st.selectbox("Category", EMPLOYEE_CATEGORIES, key="schedule_template_category")
+        template = [r for r in rows if r["owner_type"] == schedule_rules.OWNER_TEMPLATE and r["owner_id"] == category]
+        st.caption("Applies to every employee in this category who has no schedule of their own.")
+        edited_tpl = _schedule_editor(_blocks_frame(template), key=f"template_editor_{category}")
+        if st.button("Save template", type="primary", key=f"template_save_{category}"):
+            try:
+                db.save_template(category, _frame_to_blocks(edited_tpl), actor=DASHBOARD_ACTOR)
+                st.session_state["schedules_flash"] = f"Saved the {category} template."
+                st.rerun()
+            except ValueError as e:
+                st.error(f"Could not save: {e}")
+
+    with tab_csv:
+        st.markdown(
+            "Upload a CSV with one row per class or work block. Columns: **employee_id, day, start, end**, "
+            "and optional **label, valid_from, valid_to** (YYYY-MM-DD). Times are 24-hour HH:MM. Each "
+            "employee in the file gets their schedule replaced by their rows."
+        )
+        st.code(SCHEDULE_CSV_EXAMPLE, language="csv")
+        st.download_button("Download example CSV", SCHEDULE_CSV_EXAMPLE.encode("utf-8"),
+                           file_name="schedule_import_example.csv", mime="text/csv")
+        upload = st.file_uploader("Schedule CSV", type=["csv"], key="schedule_csv")
+        if upload is not None and st.button("Import schedules", type="primary", key="schedule_import"):
+            imported, errors = db.import_schedules_csv(upload.getvalue().decode("utf-8", errors="replace"),
+                                                       actor=DASHBOARD_ACTOR)
+            if imported:
+                st.success(f"Imported schedules for {imported} employee(s).")
+            for err in errors:
+                st.error(err)
+
+
+def render_dtr_view():
+    inject_custom_css()
+    _header(
+        "Daily Time Record",
+        "Monthly time record per employee in the layout of CSC Form 48: AM and PM arrival and departure, "
+        "and undertime (late arrival plus early departure, based on the employee's schedule).",
+    )
+    employees = export_utils.fetch_enrolled_employees()
+    if employees.empty:
+        st.info("No employees are enrolled yet.")
+        return
+
+    today = datetime.now().date()
+    col_emp, col_month, col_year = st.columns([2, 1, 1])
+    with col_emp:
+        emp_id = _choice_id(st.selectbox("Employee", _employee_choices(employees.to_dict("records")), key="dtr_employee"))
+    months = ["January", "February", "March", "April", "May", "June", "July", "August",
+              "September", "October", "November", "December"]
+    with col_month:
+        month_name = st.selectbox("Month", months, index=today.month - 1, key="dtr_month")
+    with col_year:
+        years = list(range(today.year, today.year - 5, -1))
+        year = st.selectbox("Year", years, index=0, key="dtr_year")
+    month = months.index(month_name) + 1
+
+    db = AttendanceDatabase()
+    emp_row = employees[employees["employee_id"] == emp_id]
+    first = datetime(year, month, 1).date()
+    last = (datetime(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1)).date()
+    sessions = analytics.sessions_from_logs(export_utils.fetch_attendance_logs())
+    compliance = analytics.schedule_compliance(sessions, emp_row, db.list_schedule_rows(), first, min(last, today))
+    dtr = analytics.daily_time_record(sessions, compliance, emp_id, year, month)
+
+    emp = emp_row.iloc[0]
+    source, _ = db.effective_schedule(emp_id, min(last, today))
+    source_text = {"custom": "own schedule", "template": f"{emp['category']} template", "none": "no schedule"}[source]
+    st.markdown(f"**{md_escape(emp['full_name'])}** ({md_escape(emp_id)}) · {md_escape(emp['category'])} · "
+                f"{month_name} {year} · schedule: {md_escape(source_text)}")
+    total_minutes = float(compliance["minutes_late"].sum() + compliance["minutes_undertime"].sum()) if not compliance.empty else 0.0
+    st.caption(f"Total undertime this month: {int(total_minutes // 60)} h {int(round(total_minutes % 60))} min. "
+               "AM = sessions starting before 12:00 noon; PM = from 12:00 noon. Times are 12-hour.")
+    st.dataframe(dtr, hide_index=True, use_container_width=True)
+    st.download_button(
+        "Download DTR (CSV)",
+        export_utils.convert_df_to_csv(dtr),
+        file_name=f"DTR_{emp_id}_{year}-{month:02d}.csv",
+        mime="text/csv",
+        type="primary",
+    )
+    st.caption("To print, use the browser's Print (Ctrl+P).")
+
+
 # Analytics charts are static (no scroll-zoom), so scrolling the page over a
 # chart scrolls the page. Hovering still shows tooltips.
 
@@ -784,25 +990,31 @@ def render_analytics_view():
         start = end = date_range[0] if isinstance(date_range, (list, tuple)) and date_range else today
     category_filter = None if category == CATEGORY_ALL else category
 
-    with st.expander("Punctuality settings"):
-        st.caption("An arrival counts as late after the start time plus the grace period.")
-        cols = st.columns(len(EMPLOYEE_CATEGORIES) + 1)
-        start_times = {}
-        for col, cat in zip(cols, EMPLOYEE_CATEGORIES):
-            with col:
-                start_times[cat] = st.time_input(f"{cat} start", value=analytics.DEFAULT_START_TIME,
-                                                 key=f"start_{cat}")
-        with cols[-1]:
-            grace = st.number_input("Grace (minutes)", min_value=0, max_value=120,
-                                    value=analytics.DEFAULT_GRACE_MINUTES, step=5, key="analytics_grace")
+    with st.expander("Schedule rules"):
+        st.caption(
+            "Late, undertime and absences are measured against each employee's schedule (Personnel → "
+            "Schedules). Arrivals within the grace period after a block starts are on time; departures "
+            "within the grace period before it ends are not undertime."
+        )
+        grace = st.number_input("Grace period (minutes)", min_value=0, max_value=120,
+                                value=schedule_rules.DEFAULT_GRACE_MINUTES, step=5, key="analytics_grace")
 
-    daily = analytics.add_punctuality(analytics.daily_attendance(logs), start_times, int(grace))
+    daily = analytics.daily_attendance(logs)
     in_range = analytics.filter_range(daily, start, end, category_filter)
     today_rows = analytics.filter_range(daily, today, today, category_filter)
     scoped_logs = logs if category_filter is None else logs[logs["category"] == category_filter]
     enrolled = employees if category_filter is None or employees.empty else employees[employees["category"] == category_filter]
     blocked_range = analytics.blocked_per_day(scoped_logs, start, end)
+
+    sessions = analytics.sessions_from_logs(logs)
+    compliance = analytics.schedule_compliance(
+        sessions, enrolled, AttendanceDatabase().list_schedule_rows(), start, min(end, today),
+        grace_minutes=int(grace),
+    )
+    late_today = compliance[(compliance["date"] == today) & compliance["result"].str.contains("Late")] \
+        if not compliance.empty else compliance
     kpi = analytics.summary_kpis(today_rows, len(enrolled), int(blocked_range["Blocked attempts"].sum()))
+    kpi["late"] = late_today["employee_id"].nunique() if not late_today.empty else 0
 
     k1, k2, k3, k4 = st.columns(4)
     with k1:
@@ -813,13 +1025,13 @@ def render_analytics_view():
         st.metric("Attendance rate today", rate, border=True)
     with k3:
         st.metric("Late today", kpi["late"], border=True,
-                  help="First time-in after the category's start time plus the grace period.")
+                  help="Employees who arrived after a scheduled block's start plus the grace period today.")
     with k4:
         st.metric("Blocked attempts (range)", kpi["blocked"], border=True,
                   help="Liveness checks that did not pass in the selected date range.")
 
     tab_att, tab_punct, tab_hours, tab_sec, tab_follow = st.tabs(
-        ["Attendance", "Punctuality", "Hours worked", "Security", "Follow-up"]
+        ["Attendance", "Schedule compliance", "Hours worked", "Security", "Follow-up"]
     )
 
     with tab_att:
@@ -837,16 +1049,26 @@ def render_analytics_view():
             st.altair_chart(_heatmap_chart(heat), use_container_width=True)
 
     with tab_punct:
-        st.subheader("On time vs late, by category")
-        punct = analytics.punctuality_by_category(in_range)
-        if punct.empty:
-            st.caption("No arrivals in the selected range.")
+        st.subheader("Scheduled blocks by result, per category")
+        st.caption("Each class or work block that has ended, compared with the employee's sessions.")
+        summary = analytics.compliance_summary(compliance)
+        if summary.empty:
+            st.caption("No finished scheduled blocks in the selected range.")
         else:
-            stacked = punct[["On time", "Late"]].reset_index().melt(
-                id_vars="category", var_name="Status", value_name="Days")
-            st.altair_chart(_bar(stacked, "category", "Days", x_title=None, stack_field="Status"),
+            stacked = summary[["On time", "Late", "Undertime", "Missing time-out", "Absent"]].reset_index().melt(
+                id_vars="category", var_name="Result", value_name="Blocks")
+            st.altair_chart(_bar(stacked, "category", "Blocks", x_title=None, stack_field="Result"),
                             use_container_width=True)
-            st.dataframe(punct, use_container_width=True)
+            st.dataframe(summary, use_container_width=True)
+        st.subheader("Blocks needing attention")
+        flagged = compliance[compliance["result"] != analytics.RESULT_ON_TIME] if not compliance.empty else compliance
+        st.dataframe(
+            flagged.sort_values(["date", "employee_id"], ascending=[False, True]) if not flagged.empty else flagged,
+            hide_index=True, use_container_width=True,
+            column_config={"date": "Date", "employee_id": "Employee ID", "full_name": "Name", "category": "Category",
+                           "block": "Block", "scheduled": "Scheduled", "time_in": "Time in", "time_out": "Time out",
+                           "minutes_late": "Min late", "minutes_undertime": "Min undertime", "result": "Result"},
+        )
         st.subheader("Arrival time distribution")
         hist = analytics.arrival_histogram(in_range).reset_index(names="Hour")
         if not hist.empty:
@@ -855,7 +1077,8 @@ def render_analytics_view():
 
     with tab_hours:
         st.subheader("Hours worked by category")
-        st.caption("From first time-in to last time-out; days without a time-out are not counted.")
+        st.caption("Sum of each time-in to time-out session, so time away between classes is not counted. "
+                   "Sessions without a time-out are not counted.")
         hours = analytics.hours_by_category(in_range)
         if hours.empty:
             st.caption("No completed days (with a time-out) in the selected range.")
@@ -876,7 +1099,15 @@ def render_analytics_view():
 
     with tab_follow:
         st.subheader("Most late arrivals")
-        st.dataframe(analytics.top_late(in_range), hide_index=True, use_container_width=True)
+        late_blocks = compliance[compliance["result"].str.contains("Late")] if not compliance.empty else compliance
+        if late_blocks.empty:
+            st.caption("No late arrivals in the selected range.")
+        else:
+            top = (late_blocks.groupby(["employee_id", "full_name", "category"])["minutes_late"]
+                   .agg(["count", "mean"]).sort_values("count", ascending=False).head(10).reset_index())
+            top.columns = ["Employee ID", "Name", "Category", "Late blocks", "Avg minutes late"]
+            top["Avg minutes late"] = top["Avg minutes late"].round(1)
+            st.dataframe(top, hide_index=True, use_container_width=True)
         st.subheader("Missing time-outs")
         st.caption("Past days where someone timed in but never timed out.")
         st.dataframe(analytics.missing_time_outs(in_range, today), hide_index=True, use_container_width=True)

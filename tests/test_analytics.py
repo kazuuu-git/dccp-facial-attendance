@@ -2,8 +2,8 @@
 Tests for src/dashboard/analytics.py and the Analytics page.
 
 Uses a small synthetic attendance log with known answers:
-- 2026-11-23 (Mon): F1 08:05 in / 17:05 out (on time), N1 08:40 in / 17:40 out (late),
-  F1 scans again 12:00-13:00 (first in / last out must still be 08:05 / 17:05).
+- 2026-11-23 (Mon): F1 08:05-12:00 and 13:00-17:05 (two sessions: first in 08:05,
+  last out 17:05, hours = 3.92 + 4.08 = 8.0, not 9.0), N1 08:40 in / 17:40 out (late).
 - 2026-11-24 (Tue): F1 08:20 in, no time-out (late, missing time-out).
 - 2 blocked attempts for UNKNOWN on 2026-11-24.
 """
@@ -25,8 +25,8 @@ FAC, NT = "Faculty Member", "Non-Teaching Personnel"
 
 def sample_logs():
     rows = [
-        ("F1", "Faculty One", FAC, "2026-11-23", "08:05:00 AM", "05:05:00 PM", "Passed"),
-        ("F1", "Faculty One", FAC, "2026-11-23", "12:00:00 PM", "01:00:00 PM", "Passed"),
+        ("F1", "Faculty One", FAC, "2026-11-23", "08:05:00 AM", "12:00:00 PM", "Passed"),
+        ("F1", "Faculty One", FAC, "2026-11-23", "01:00:00 PM", "05:05:00 PM", "Passed"),
         ("N1", "Staff One", NT, "2026-11-23", "08:40:00 AM", "05:40:00 PM", "Passed"),
         ("F1", "Faculty One", FAC, "2026-11-24", "08:20:00 AM", "--", "Passed"),
         ("UNKNOWN", "Unknown / Not Enrolled", "Not Enrolled", "2026-11-24", "--", "--",
@@ -48,7 +48,8 @@ class TestCalculations(unittest.TestCase):
         f1 = self.daily[(self.daily["employee_id"] == "F1") & (self.daily["date"] == date(2026, 11, 23))].iloc[0]
         self.assertEqual(f1["first_in"].strftime("%H:%M"), "08:05")
         self.assertEqual(f1["last_out"].strftime("%H:%M"), "17:05")
-        self.assertAlmostEqual(f1["hours"], 9.0)
+        # Hours are the sum of sessions: the 12:00-13:00 gap is not counted.
+        self.assertAlmostEqual(f1["hours"], 8.0)
         self.assertNotIn("UNKNOWN", set(self.daily["employee_id"]), "blocked attempts are not attendance")
 
     def test_late_uses_start_time_plus_grace(self):

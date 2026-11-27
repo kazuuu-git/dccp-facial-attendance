@@ -30,6 +30,8 @@ from typing import Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
 
+from src.database import schedule_rules
+
 # Canonical database path: <project_root>/data/attendance.db
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "attendance.db"
@@ -239,6 +241,35 @@ class AttendanceDatabase:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_logs_employee ON logs(employee_id);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_logs_last_event ON logs(last_event_at);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status);")
+
+            # 6. Weekly schedules: category templates and per-employee timetables
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS schedule_blocks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    owner_type TEXT NOT NULL,
+                    owner_id TEXT NOT NULL,
+                    weekday INTEGER NOT NULL,
+                    start TEXT NOT NULL,
+                    end TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    valid_from TEXT,
+                    valid_to TEXT
+                );
+                """
+            )
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_schedule_owner ON schedule_blocks(owner_type, owner_id);")
+            has_templates = cursor.execute(
+                "SELECT 1 FROM schedule_blocks WHERE owner_type = ? LIMIT 1;", (schedule_rules.OWNER_TEMPLATE,)
+            ).fetchone()
+            if not has_templates:
+                # Sample templates until the institution's real schedules are entered.
+                cursor.executemany(
+                    "INSERT INTO schedule_blocks (owner_type, owner_id, weekday, start, end, label) VALUES (?, ?, ?, ?, ?, ?);",
+                    [(schedule_rules.OWNER_TEMPLATE, cat, day, start, end, label)
+                     for cat, blocks in schedule_rules.SAMPLE_TEMPLATES.items()
+                     for day, start, end, label in blocks],
+                )
 
             # 5. Acknowledged security alerts (alerts themselves are computed from logs)
             cursor.execute(
@@ -485,6 +516,8 @@ class AttendanceDatabase:
             if row is None:
                 return False
             cursor.execute("DELETE FROM employees WHERE employee_id = ?;", (employee_id,))
+            cursor.execute("DELETE FROM schedule_blocks WHERE owner_type = ? AND owner_id = ?;",
+                           (schedule_rules.OWNER_EMPLOYEE, employee_id))
             pending = [r[0] for r in cursor.execute(
                 "SELECT id FROM tickets WHERE employee_id = ? AND status = ?;", (employee_id, TICKET_PENDING)
             ).fetchall()]
@@ -630,6 +663,120 @@ class AttendanceDatabase:
             self._write_audit(cursor, actor, "TICKET_REJECTED", f"ticket #{ticket_id}", {
                 "employee_id": row["employee_id"], "note": (note or "").strip(),
             })
+
+    # ------------------------------------------------------------- schedules
+
+    def list_schedule_rows(self) -> List[dict]:
+        """All schedule blocks (templates and employee timetables)."""
+        conn = self._get_connection()
+        try:
+            return [dict(r) for r in conn.execute(
+                "SELECT owner_type, owner_id, weekday, start, end, label, valid_from, valid_to "
+                "FROM schedule_blocks ORDER BY owner_type, owner_id, weekday, start;"
+            ).fetchall()]
+        finally:
+            conn.close()
+
+    def effective_schedule(self, employee_id: str, on_date) -> Tuple[str, List[dict]]:
+        """(source, blocks) for an employee on a date: their own timetable, else their category template."""
+        emp = self.get_employee(employee_id)
+        category = emp["category"] if emp else None
+        return schedule_rules.effective_blocks(self.list_schedule_rows(), employee_id, category, on_date)
+
+    def _replace_blocks(self, cursor, owner_type, owner_id, blocks, valid_from=None, valid_to=None) -> None:
+        cursor.execute("DELETE FROM schedule_blocks WHERE owner_type = ? AND owner_id = ?;", (owner_type, owner_id))
+        cursor.executemany(
+            "INSERT INTO schedule_blocks (owner_type, owner_id, weekday, start, end, label, valid_from, valid_to) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?);",
+            [(owner_type, owner_id, b["weekday"], b["start"], b["end"], b["label"], valid_from, valid_to)
+             for b in blocks],
+        )
+
+    @staticmethod
+    def _check_validity(valid_from: Optional[str], valid_to: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
+        valid_from = str(valid_from) if valid_from else None
+        valid_to = str(valid_to) if valid_to else None
+        for value in (valid_from, valid_to):
+            if value:
+                datetime.strptime(value, "%Y-%m-%d")
+        if valid_from and valid_to and valid_to < valid_from:
+            raise ValueError("The schedule's end date is before its start date.")
+        return valid_from, valid_to
+
+    def save_template(self, category: str, blocks: List[dict], actor: str = SYSTEM_ACTOR) -> None:
+        """Replaces a category's schedule template (validated); audited."""
+        if category not in EMPLOYEE_CATEGORIES:
+            raise ValueError(f"Unknown category: {category}")
+        clean = schedule_rules.normalize_blocks(blocks)
+        with self._write_transaction() as cursor:
+            self._replace_blocks(cursor, schedule_rules.OWNER_TEMPLATE, category, clean)
+            self._write_audit(cursor, actor, "SCHEDULE_TEMPLATE_UPDATED", category, {"blocks": len(clean)})
+
+    def save_employee_schedule(
+        self, employee_id: str, blocks: List[dict], valid_from: Optional[str] = None,
+        valid_to: Optional[str] = None, actor: str = SYSTEM_ACTOR,
+    ) -> None:
+        """Gives an employee their own weekly timetable (e.g. for one semester); audited."""
+        employee_id = employee_id.strip()
+        if self.get_employee(employee_id) is None:
+            raise KeyError(f"Employee {employee_id} is not enrolled.")
+        clean = schedule_rules.normalize_blocks(blocks)
+        if not clean:
+            raise ValueError("A schedule needs at least one block. To use the category template, remove the custom schedule.")
+        valid_from, valid_to = self._check_validity(valid_from, valid_to)
+        with self._write_transaction() as cursor:
+            self._replace_blocks(cursor, schedule_rules.OWNER_EMPLOYEE, employee_id, clean, valid_from, valid_to)
+            self._write_audit(cursor, actor, "SCHEDULE_UPDATED", employee_id, {
+                "blocks": len(clean), "valid_from": valid_from, "valid_to": valid_to,
+            })
+
+    def clear_employee_schedule(self, employee_id: str, actor: str = SYSTEM_ACTOR) -> bool:
+        """Removes an employee's own timetable so their category template applies again."""
+        with self._write_transaction() as cursor:
+            cursor.execute(
+                "DELETE FROM schedule_blocks WHERE owner_type = ? AND owner_id = ?;",
+                (schedule_rules.OWNER_EMPLOYEE, employee_id.strip()),
+            )
+            removed = cursor.rowcount > 0
+            if removed:
+                self._write_audit(cursor, actor, "SCHEDULE_REMOVED", employee_id.strip(), {})
+        return removed
+
+    def import_schedules_csv(self, csv_text: str, actor: str = SYSTEM_ACTOR) -> Tuple[int, List[str]]:
+        """
+        Imports employee timetables from CSV with columns:
+        employee_id, day, start, end, label, valid_from, valid_to (label and dates optional).
+
+        Each employee in the file gets their timetable replaced by their rows.
+        Returns (employees imported, error messages). Employees with any error are skipped.
+        """
+        import csv
+        import io
+
+        reader = csv.DictReader(io.StringIO(csv_text.lstrip("﻿")))
+        required = {"employee_id", "day", "start", "end"}
+        if not reader.fieldnames or not required <= {f.strip() for f in reader.fieldnames}:
+            return 0, [f"The CSV needs the columns: {', '.join(sorted(required))} (plus optional label, valid_from, valid_to)."]
+
+        grouped: Dict[str, List[dict]] = {}
+        for row in reader:
+            row = {k.strip(): (v or "").strip() for k, v in row.items() if k}
+            if not any(row.values()):
+                continue
+            grouped.setdefault(row["employee_id"], []).append(row)
+
+        imported, errors = 0, []
+        for emp_id, rows in grouped.items():
+            try:
+                dates = {(r.get("valid_from") or None, r.get("valid_to") or None) for r in rows}
+                if len(dates) > 1:
+                    raise ValueError("all rows for one employee must share the same valid_from/valid_to.")
+                valid_from, valid_to = dates.pop()
+                self.save_employee_schedule(emp_id, rows, valid_from, valid_to, actor=actor)
+                imported += 1
+            except (KeyError, ValueError) as e:
+                errors.append(f"{emp_id}: {e}")
+        return imported, errors
 
     # ---------------------------------------------------------------- alerts
 
@@ -778,6 +925,13 @@ class AttendanceDatabase:
             )
             open_record = cursor.fetchone()
 
+            # Schedule-aware: if the open session belongs to an earlier block that
+            # has ended and this scan is near the start of a later block, the
+            # person most likely forgot to time out. Start a new session instead;
+            # the earlier one stays without a time-out and is flagged in reports.
+            if open_record and self._starts_new_scheduled_session(cursor, employee_id, open_record["time_in"], now):
+                open_record = None
+
             if open_record:
                 # Close the session with TIME_OUT
                 record_id = open_record["id"]
@@ -803,6 +957,20 @@ class AttendanceDatabase:
                 print(f"[DB] Logged TIME_IN for {employee_id} at {time_str}")
                 return "TIME_IN"
 
+    @staticmethod
+    def _starts_new_scheduled_session(cursor, employee_id: str, open_time_in: str, now: datetime) -> bool:
+        try:
+            open_since = datetime.strptime(f"{now:%Y-%m-%d} {open_time_in}", "%Y-%m-%d %I:%M:%S %p")
+        except ValueError:
+            return False
+        category_row = cursor.execute("SELECT category FROM employees WHERE employee_id = ?;", (employee_id,)).fetchone()
+        rows = [dict(r) for r in cursor.execute(
+            "SELECT owner_type, owner_id, weekday, start, end, label, valid_from, valid_to FROM schedule_blocks;"
+        ).fetchall()]
+        _, blocks = schedule_rules.effective_blocks(
+            rows, employee_id, category_row["category"] if category_row else None, now.date())
+        return schedule_rules.should_start_new_session(blocks, open_since, now)
+
     def reset_database(
         self, clear_employees: bool = True, clear_logs: bool = True, actor: str = SYSTEM_ACTOR
     ) -> None:
@@ -827,6 +995,7 @@ class AttendanceDatabase:
                 counts["tickets_removed"] = cursor.execute("SELECT COUNT(*) FROM tickets;").fetchone()[0]
                 cursor.execute("DELETE FROM employees;")
                 cursor.execute("DELETE FROM tickets;")
+                cursor.execute("DELETE FROM schedule_blocks WHERE owner_type = ?;", (schedule_rules.OWNER_EMPLOYEE,))
                 print("[DB] Cleared all enrolled employee profiles.")
             if clear_logs or clear_employees:
                 action = "DATABASE_RESET" if (clear_logs and clear_employees) else (

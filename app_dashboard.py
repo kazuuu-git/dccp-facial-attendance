@@ -81,11 +81,19 @@ def main():
                 "func": ui_views.render_enrollment_view,
                 "icon": ":material/person_add:"
             },
+            "Schedules": {
+                "func": ui_views.render_schedules_view,
+                "icon": ":material/calendar_month:"
+            },
         },
         "Records": {
             "Analytics": {
                 "func": ui_views.render_analytics_view,
                 "icon": ":material/insights:"
+            },
+            "Daily Time Record": {
+                "func": ui_views.render_dtr_view,
+                "icon": ":material/event_note:"
             },
             "Export Attendance": {
                 "func": ui_views.render_export_view,
