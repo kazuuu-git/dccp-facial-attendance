@@ -208,6 +208,33 @@ class TestTickets(DbTestCase):
             self.db.approve_ticket(tid)
 
 
+class TestExampleTickets(DbTestCase):
+    def test_creates_one_of_each_kind_and_is_approvable(self):
+        for i, cat in enumerate([FACULTY, NON_TEACHING, FACULTY, NON_TEACHING, FACULTY]):
+            self.enroll(f"SYN-{i}", f"Person{i} Last", category=cat)
+        ids = self.db.create_example_tickets(actor="Admin (dashboard)")
+        self.assertEqual(len(ids), 4, "at most 4 by default")
+        tickets = [self.db.get_ticket(t) for t in ids]
+        kinds = [set(t["requested_changes"]) for t in tickets]
+        self.assertEqual(kinds, [{"email"}, {"contact_number"}, {"full_name"}, {"category"}])
+        self.assertTrue(all(t["reason"].startswith("EXAMPLE:") and t["status"] == "PENDING" for t in tickets))
+        self.assertEqual(tickets[2]["requested_changes"]["full_name"], "Person2 A. Last")
+        self.assertIn(tickets[3]["requested_changes"]["category"], EMPLOYEE_CATEGORIES)
+        audited = [e for e in self.db.list_audit_log() if e["action"] == "TICKET_CREATED"]
+        self.assertEqual(len(audited), 4)
+        # Approving an example works like any ticket.
+        self.db.approve_ticket(ids[0], actor="Admin (dashboard)")
+        self.assertEqual(self.db.get_employee(tickets[0]["employee_id"])["email"], tickets[0]["requested_changes"]["email"])
+
+    def test_skips_employees_with_pending_requests(self):
+        self.enroll("SYN-1", "Alpha Person")
+        self.assertEqual(len(self.db.create_example_tickets()), 1)
+        self.assertEqual(self.db.create_example_tickets(), [], "no duplicates on a second click")
+
+    def test_no_employees_creates_nothing(self):
+        self.assertEqual(self.db.create_example_tickets(), [])
+
+
 class TestNewestActivityFirst(DbTestCase):
     def test_time_out_moves_row_to_top(self):
         self.enroll("SYN-A", "Alpha")

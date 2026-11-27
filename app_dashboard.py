@@ -137,6 +137,19 @@ def main():
     st.sidebar.markdown("---")
     st.sidebar.subheader("⚙️ Testing Controls")
     
+    with st.sidebar.expander("Example Data"):
+        st.caption("Files sample change requests (marked EXAMPLE) for up to 4 enrolled employees, "
+                   "to try the Tickets page. Approving one really changes that employee's details.")
+        if st.button("Add Example Tickets", icon=":material/confirmation_number:", use_container_width=True,
+                     key="add_example_tickets"):
+            created = AttendanceDatabase().create_example_tickets(actor=ui_views.DASHBOARD_ACTOR)
+            if created:
+                st.session_state["tickets_flash"] = f"Added {len(created)} example ticket(s)."
+                st.session_state.current_view = "Tickets"
+                st.rerun()
+            st.warning("No example tickets added: enroll employees first, or every employee "
+                       "already has a pending request.")
+
     with st.sidebar.expander("Reset Database / Logs"):
         st.caption("Convenient shortcuts for capstone testing cycles:")
         # You can add Material Icons to the testing buttons as well!

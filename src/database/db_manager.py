@@ -598,6 +598,41 @@ class AttendanceDatabase:
             })
         return ticket_id
 
+    def create_example_tickets(self, actor: str = SYSTEM_ACTOR, limit: int = 4) -> List[int]:
+        """
+        Files sample change requests (for demos and testing) for up to `limit`
+        enrolled employees who have no pending request yet, one kind each:
+        email, contact number, name correction, category change. Reasons start
+        with "EXAMPLE:". Each is an ordinary pending ticket (audited, approvable).
+        Returns the new ticket ids.
+        """
+        pending = {t["employee_id"] for t in self.list_tickets(status=TICKET_PENDING)}
+        candidates = [e for e in self.list_employees() if e["employee_id"] not in pending][:limit]
+        created = []
+        for i, emp in enumerate(candidates):
+            name = (emp["full_name"] or emp["employee_id"]).strip()
+            kind = i % 4
+            if kind == 0:
+                handle = re.sub(r"[^a-z0-9]+", ".", emp["employee_id"].lower()).strip(".") or "employee"
+                changes = {"email": f"{handle}@example.com"}
+                reason = "EXAMPLE: Please use my new school email address."
+            elif kind == 1:
+                changes = {"contact_number": "0917 555 0" + str(100 + i)}
+                reason = "EXAMPLE: I changed my mobile number."
+            elif kind == 2:
+                first, _, rest = name.partition(" ")
+                changes = {"full_name": f"{first} A. {rest}".strip() if rest else f"{name} A."}
+                reason = "EXAMPLE: Add my middle initial, as written on my Personal Data Sheet."
+            else:
+                others = [c for c in EMPLOYEE_CATEGORIES if c != emp["category"]]
+                changes = {"category": others[0]}
+                reason = f"EXAMPLE: I was reassigned and am now {others[0]}."
+            try:
+                created.append(self.create_ticket(emp["employee_id"], changes, reason=reason, submitted_by=actor))
+            except (KeyError, ValueError):
+                continue  # already has these details, or was removed meanwhile
+        return created
+
     def get_ticket(self, ticket_id: int) -> Optional[dict]:
         conn = self._get_connection()
         try:
