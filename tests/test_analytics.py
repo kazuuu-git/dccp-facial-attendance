@@ -105,6 +105,75 @@ class TestCalculations(unittest.TestCase):
         self.assertEqual(analytics.summary_kpis(empty, 0, 0)["attendance_rate"], None)
 
 
+def compliance_rows():
+    """Two employees over Mon 2026-11-23 and Tue 2026-11-24, with known results."""
+    rows = [
+        (date(2026, 11, 23), "F1", "Faculty One", FAC, 0.0, 0.0, "On time"),
+        (date(2026, 11, 23), "F1", "Faculty One", FAC, 20.0, 0.0, "Late"),
+        (date(2026, 11, 24), "F1", "Faculty One", FAC, 0.0, 0.0, "Absent"),
+        (date(2026, 11, 24), "F1", "Faculty One", FAC, 30.0, 60.0, "Late, Undertime"),
+        (date(2026, 11, 23), "N1", "Staff One", NT, 0.0, 0.0, "On time"),
+        (date(2026, 11, 24), "N1", "Staff One", NT, 0.0, 0.0, "Missing time-out"),
+    ]
+    df = pd.DataFrame(rows, columns=["date", "employee_id", "full_name", "category",
+                                     "minutes_late", "minutes_undertime", "result"])
+    for col in ("block", "scheduled", "time_in", "time_out"):
+        df[col] = None
+    return df[analytics.COMPLIANCE_COLUMNS]
+
+
+class TestPeriodAnalytics(unittest.TestCase):
+    def test_previous_period_is_equally_long_and_adjacent(self):
+        self.assertEqual(analytics.previous_period(date(2026, 11, 23), date(2026, 11, 29)),
+                         (date(2026, 11, 16), date(2026, 11, 22)))
+        self.assertEqual(analytics.previous_period(date(2026, 11, 1), date(2026, 11, 1)),
+                         (date(2026, 10, 31), date(2026, 10, 31)))
+
+    def test_period_kpis(self):
+        kpi = analytics.period_kpis(compliance_rows(), analytics.daily_attendance(sample_logs()))
+        self.assertEqual(kpi["scheduled"], 6)
+        self.assertEqual(kpi["attendance_pct"], round(5 / 6 * 100, 1))   # one Absent
+        self.assertEqual(kpi["on_time_pct"], round(2 / 6 * 100, 1))
+        self.assertEqual(kpi["avg_minutes_late"], 25.0)                   # (20 + 30) / 2, late blocks only
+        self.assertEqual(kpi["undertime_hours"], 1.0)
+        self.assertEqual(kpi["missing_time_outs"], 1)
+        empty = analytics.period_kpis(compliance_rows().iloc[0:0], pd.DataFrame())
+        self.assertIsNone(empty["attendance_pct"])
+        self.assertIsNone(empty["avg_hours"])
+
+    def test_trend_and_weekday_pattern(self):
+        trend = analytics.compliance_trend(compliance_rows())
+        self.assertEqual(trend.loc[date(2026, 11, 23), "Attendance %"], 100.0)
+        self.assertEqual(trend.loc[date(2026, 11, 23), "On-time %"], round(2 / 3 * 100, 1))
+        self.assertEqual(trend.loc[date(2026, 11, 24), "Attendance %"], round(2 / 3 * 100, 1))
+        pattern = analytics.weekday_pattern(compliance_rows()).set_index(["weekday", "Result"])["Blocks"]
+        self.assertEqual(pattern[("Mon", "Late")], 1)
+        self.assertEqual(pattern[("Tue", "Absent")], 1)
+        self.assertEqual(pattern[("Tue", "Late")], 1)
+        self.assertEqual(pattern[("Tue", "Undertime")], 1)
+        self.assertEqual(pattern[("Tue", "Missing time-out")], 1)
+        self.assertNotIn("Wed", {w for w, _ in pattern.index})
+
+    def test_employee_scorecard(self):
+        daily = analytics.daily_attendance(sample_logs())
+        card = analytics.employee_scorecard(compliance_rows(), daily).set_index("Employee ID")
+        self.assertEqual(list(card.index), ["F1", "N1"], "lowest on-time % first")
+        f1 = card.loc["F1"]
+        self.assertEqual((f1["Scheduled blocks"], f1["Late"], f1["Absent"]), (4, 2, 1))
+        self.assertEqual(f1["Attendance %"], 75.0)
+        self.assertEqual(f1["On-time %"], 25.0)
+        self.assertEqual(f1["Avg minutes late"], 25.0)
+        self.assertEqual(f1["Undertime hours"], 1.0)
+        self.assertEqual(f1["Days present"], 2)
+        self.assertAlmostEqual(f1["Total hours"], 8.0)
+        self.assertEqual(card.loc["N1", "Missing time-outs"], 1)
+        # Someone with attendance but no schedule still appears.
+        only_daily = analytics.employee_scorecard(compliance_rows().iloc[0:0], daily)
+        self.assertEqual(set(only_daily["Employee ID"]), {"F1", "N1"})
+        self.assertTrue(only_daily["On-time %"].isna().all())
+        self.assertTrue(analytics.employee_scorecard(compliance_rows().iloc[0:0], pd.DataFrame()).empty)
+
+
 def fake_streamlit():
     st = mock.MagicMock()
     st.columns.side_effect = lambda spec, **kw: [mock.MagicMock() for _ in range(spec if isinstance(spec, int) else len(spec))]
@@ -147,7 +216,13 @@ class TestAnalyticsPage(unittest.TestCase):
         self.db.log_attendance(None, spoof_detected=True)
         st = self.render()
         labels = [c.args[0] for c in st.metric.call_args_list]
-        self.assertEqual(labels, ["Present today", "Attendance rate today", "Late today", "Blocked attempts (range)"])
+        self.assertEqual(labels[:8], ["Present today", "Attendance rate today", "Late today",
+                                      "Blocked attempts (range)", "Attendance (range)", "On time (range)",
+                                      "Avg hours per day", "Undertime (range)"])
+        # Employee detail for the only employee (scorecard row), with its own metrics.
+        self.assertIn("Attendance", labels[8:])
+        downloads = [c.args[0] for c in st.download_button.call_args_list]
+        self.assertIn("Download scorecard (CSV)", downloads)
         present = st.metric.call_args_list[0].args[1]
         self.assertEqual(present, "1 of 1")
         # Static Altair charts (no scroll-zoom), not st.line_chart/st.bar_chart.

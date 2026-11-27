@@ -2,9 +2,9 @@
 Descriptive attendance analytics computed from the attendance log.
 
 All functions are pure (DataFrame in, DataFrame/dict out) so they can be tested
-without Streamlit. Attendance is summarised per person per day using
-"first in, last out": the earliest passed time-in and the latest time-out.
-Blocked attempts are used only for the security figures.
+without Streamlit. Attendance is summarised per person per day (first time-in,
+last time-out, hours = sum of in/out sessions) and per scheduled block
+(schedule compliance). Blocked attempts are used only for the security figures.
 """
 
 from datetime import date, datetime, time, timedelta
@@ -357,3 +357,137 @@ def missing_time_outs(daily: pd.DataFrame, today: date) -> pd.DataFrame:
         "Category": missing["category"],
         "Time in": missing["first_in"].dt.strftime("%I:%M %p"),
     }).reset_index(drop=True)
+
+
+# ------------------------------------------------------- period comparisons
+
+def previous_period(start: date, end: date):
+    """The equally long period right before [start, end]."""
+    length = (end - start).days + 1
+    prev_end = start - timedelta(days=1)
+    return prev_end - timedelta(days=length - 1), prev_end
+
+
+def _pct(part, whole):
+    return round(part / whole * 100.0, 1) if whole else None
+
+
+def period_kpis(compliance: pd.DataFrame, daily: pd.DataFrame) -> dict:
+    """
+    Range-level figures: attendance % (scheduled blocks attended), on-time %
+    (of scheduled blocks), average minutes late (late blocks only), undertime
+    hours, average hours per completed day and missing time-outs.
+    """
+    n = len(compliance)
+    res = compliance["result"].astype(str) if n else pd.Series(dtype=str)
+    late = compliance[res.str.contains("Late")] if n else compliance
+    hours = daily["hours"].dropna() if not daily.empty else pd.Series(dtype=float)
+    return {
+        "scheduled": n,
+        "attendance_pct": _pct(int((res != RESULT_ABSENT).sum()), n),
+        "on_time_pct": _pct(int((res == RESULT_ON_TIME).sum()), n),
+        "avg_minutes_late": round(float(late["minutes_late"].mean()), 1) if not late.empty else None,
+        "undertime_hours": round(float(compliance["minutes_undertime"].sum()) / 60.0, 1) if n else None,
+        "avg_hours": round(float(hours.mean()), 2) if not hours.empty else None,
+        "missing_time_outs": int(res.str.contains("Missing time-out").sum()) if n else 0,
+    }
+
+
+def compliance_trend(compliance: pd.DataFrame) -> pd.DataFrame:
+    """Attendance % and on-time % per day (only days that had scheduled blocks)."""
+    if compliance.empty:
+        return pd.DataFrame(columns=["Attendance %", "On-time %"])
+    res = compliance["result"].astype(str)
+    df = pd.DataFrame({
+        "date": compliance["date"],
+        "scheduled": 1,
+        "attended": (res != RESULT_ABSENT).astype(int),
+        "on_time": (res == RESULT_ON_TIME).astype(int),
+    }).groupby("date").sum()
+    return pd.DataFrame({
+        "Attendance %": (df["attended"] / df["scheduled"] * 100.0).round(1),
+        "On-time %": (df["on_time"] / df["scheduled"] * 100.0).round(1),
+    }).rename_axis("date")
+
+
+ISSUE_RESULTS = ["Late", "Undertime", "Missing time-out", "Absent"]
+
+
+def weekday_pattern(compliance: pd.DataFrame) -> pd.DataFrame:
+    """Issues per weekday (long form: weekday, Result, Blocks), to spot e.g. late Mondays."""
+    if compliance.empty:
+        return pd.DataFrame(columns=["weekday", "Result", "Blocks"])
+    res = compliance["result"].astype(str)
+    weekday = pd.to_datetime(compliance["date"]).dt.dayofweek.map(lambda d: WEEKDAYS[d])
+    rows = []
+    for day in WEEKDAYS:
+        mask = weekday == day
+        if not mask.any():
+            continue
+        for issue in ISSUE_RESULTS:
+            hit = (res[mask] == issue) if issue == RESULT_ABSENT else res[mask].str.contains(issue)
+            rows.append({"weekday": day, "Result": issue, "Blocks": int(hit.sum())})
+    return pd.DataFrame(rows, columns=["weekday", "Result", "Blocks"])
+
+
+SCORECARD_COLUMNS = [
+    "Employee ID", "Name", "Category", "Scheduled blocks", "Attendance %", "On-time %", "Late",
+    "Avg minutes late", "Absent", "Undertime hours", "Missing time-outs", "Days present",
+    "Total hours", "Avg hours per day",
+]
+
+
+def employee_scorecard(compliance: pd.DataFrame, daily: pd.DataFrame) -> pd.DataFrame:
+    """
+    One row per employee for the range, lowest on-time % first so the people
+    who need follow-up are at the top. Employees with attendance but no
+    schedule still appear (with blank schedule figures).
+    """
+    parts = []
+    if not compliance.empty:
+        res = compliance["result"].astype(str)
+        is_late = res.str.contains("Late")
+        c = compliance.assign(
+            scheduled=1,
+            attended=(res != RESULT_ABSENT).astype(int),
+            on_time=(res == RESULT_ON_TIME).astype(int),
+            late=is_late.astype(int),
+            absent=(res == RESULT_ABSENT).astype(int),
+            missing=res.str.contains("Missing time-out").astype(int),
+            late_minutes=compliance["minutes_late"].where(is_late),
+        )
+        g = c.groupby("employee_id").agg(
+            name=("full_name", "first"), category=("category", "first"),
+            scheduled=("scheduled", "sum"), attended=("attended", "sum"), on_time=("on_time", "sum"),
+            late=("late", "sum"), late_minutes=("late_minutes", "mean"), absent=("absent", "sum"),
+            undertime=("minutes_undertime", "sum"), missing=("missing", "sum"),
+        )
+        parts.append(pd.DataFrame({
+            "Name": g["name"], "Category": g["category"],
+            "Scheduled blocks": g["scheduled"],
+            "Attendance %": (g["attended"] / g["scheduled"] * 100.0).round(1),
+            "On-time %": (g["on_time"] / g["scheduled"] * 100.0).round(1),
+            "Late": g["late"], "Avg minutes late": g["late_minutes"].round(1),
+            "Absent": g["absent"], "Undertime hours": (g["undertime"] / 60.0).round(1),
+            "Missing time-outs": g["missing"],
+        }))
+    if not daily.empty:
+        d = daily.groupby("employee_id").agg(
+            name=("full_name", "first"), category=("category", "first"),
+            days=("date", "nunique"), total=("hours", "sum"), avg=("hours", "mean"),
+        )
+        parts.append(pd.DataFrame({
+            "Name": d["name"], "Category": d["category"], "Days present": d["days"],
+            "Total hours": d["total"].round(1), "Avg hours per day": d["avg"].round(2),
+        }))
+    if not parts:
+        return pd.DataFrame(columns=SCORECARD_COLUMNS)
+    out = parts[0] if len(parts) == 1 else parts[0].combine_first(parts[1])
+    out = out.rename_axis("Employee ID").reset_index()
+    for col in SCORECARD_COLUMNS:
+        if col not in out.columns:
+            out[col] = float("nan")
+    out["Days present"] = out["Days present"].fillna(0).astype(int)
+    return (out[SCORECARD_COLUMNS]
+            .sort_values(["On-time %", "Attendance %", "Employee ID"], na_position="last")
+            .reset_index(drop=True))

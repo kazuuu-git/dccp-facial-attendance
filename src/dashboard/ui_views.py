@@ -916,22 +916,34 @@ def render_dtr_view():
 # Analytics charts are static (no scroll-zoom), so scrolling the page over a
 # chart scrolls the page. Hovering still shows tooltips.
 
-def _line_by_category(wide, value_title):
+def _line_by_category(wide, value_title, series_title="Category", y_domain=None):
     import altair as alt
 
-    long = wide.reset_index().melt(id_vars="date", var_name="Category", value_name=value_title)
+    long = wide.reset_index().melt(id_vars="date", var_name=series_title, value_name=value_title)
     long["date"] = pd.to_datetime(long["date"])
+    y_scale = alt.Scale(domain=y_domain) if y_domain else alt.Undefined
     return (
         alt.Chart(long)
         .mark_line(point=True)
         .encode(
             x=alt.X("date:T", title=None),
-            y=alt.Y(f"{value_title}:Q", title=value_title),
-            color=alt.Color("Category:N", legend=alt.Legend(orient="bottom")),
-            tooltip=[alt.Tooltip("date:T"), "Category", alt.Tooltip(f"{value_title}:Q")],
+            y=alt.Y(f"{value_title}:Q", title=value_title, scale=y_scale),
+            color=alt.Color(f"{series_title}:N", legend=alt.Legend(orient="bottom")),
+            tooltip=[alt.Tooltip("date:T"), series_title, alt.Tooltip(f"{value_title}:Q")],
         )
         .properties(height=280)
     )
+
+
+def _delta(current, previous, unit=""):
+    """Metric delta text versus the previous period, or None when either side is missing."""
+    if current is None or previous is None:
+        return None
+    return f"{current - previous:+.1f}{unit}"
+
+
+def _fmt(value, unit="", digits=1):
+    return "—" if value is None else f"{value:.{digits}f}{unit}"
 
 
 def _bar(df, x, y, x_title=None, y_title=None, x_type="N", color=None, stack_field=None):
@@ -969,7 +981,7 @@ def render_analytics_view():
     _header(
         "Analytics",
         "Attendance, punctuality, hours worked and security trends, computed from the attendance log "
-        "(first time-in and last time-out per person per day).",
+        "and compared with each employee's schedule.",
     )
 
     logs = export_utils.fetch_attendance_logs()
@@ -1007,10 +1019,17 @@ def render_analytics_view():
     blocked_range = analytics.blocked_per_day(scoped_logs, start, end)
 
     sessions = analytics.sessions_from_logs(logs)
+    schedule_rows = AttendanceDatabase().list_schedule_rows()
     compliance = analytics.schedule_compliance(
-        sessions, enrolled, AttendanceDatabase().list_schedule_rows(), start, min(end, today),
-        grace_minutes=int(grace),
+        sessions, enrolled, schedule_rows, start, min(end, today), grace_minutes=int(grace),
     )
+    # The equally long period just before, for "compared with" deltas.
+    prev_start, prev_end = analytics.previous_period(start, end)
+    prev_compliance = analytics.schedule_compliance(
+        sessions, enrolled, schedule_rows, prev_start, min(prev_end, today), grace_minutes=int(grace),
+    )
+    period = analytics.period_kpis(compliance, in_range)
+    prev = analytics.period_kpis(prev_compliance, analytics.filter_range(daily, prev_start, prev_end, category_filter))
     late_today = compliance[(compliance["date"] == today) & compliance["result"].str.contains("Late")] \
         if not compliance.empty else compliance
     kpi = analytics.summary_kpis(today_rows, len(enrolled), int(blocked_range["Blocked attempts"].sum()))
@@ -1030,11 +1049,39 @@ def render_analytics_view():
         st.metric("Blocked attempts (range)", kpi["blocked"], border=True,
                   help="Liveness checks that did not pass in the selected date range.")
 
-    tab_att, tab_punct, tab_hours, tab_sec, tab_follow = st.tabs(
-        ["Attendance", "Schedule compliance", "Hours worked", "Security", "Follow-up"]
+    days = (end - start).days + 1
+    st.caption(f"Selected range: {start:%b %d} – {end:%b %d, %Y}. Changes are compared with the previous "
+               f"{days} day(s), {prev_start:%b %d} – {prev_end:%b %d}.")
+    p1, p2, p3, p4 = st.columns(4)
+    with p1:
+        st.metric("Attendance (range)", _fmt(period["attendance_pct"], "%"), border=True,
+                  delta=_delta(period["attendance_pct"], prev["attendance_pct"], " pts"),
+                  help="Share of finished scheduled blocks (classes or work blocks) the employee attended.")
+    with p2:
+        st.metric("On time (range)", _fmt(period["on_time_pct"], "%"), border=True,
+                  delta=_delta(period["on_time_pct"], prev["on_time_pct"], " pts"),
+                  help="Share of scheduled blocks with no late arrival, undertime or missing time-out.")
+    with p3:
+        st.metric("Avg hours per day", _fmt(period["avg_hours"], " h", 2), border=True,
+                  delta=_delta(period["avg_hours"], prev["avg_hours"], " h"),
+                  help="Average of the sum of sessions per person per day (days with a time-out only).")
+    with p4:
+        st.metric("Undertime (range)", _fmt(period["undertime_hours"], " h"), border=True,
+                  delta=_delta(period["undertime_hours"], prev["undertime_hours"], " h"), delta_color="inverse",
+                  help="Total time employees left scheduled blocks early.")
+
+    tab_att, tab_punct, tab_emp, tab_hours, tab_sec, tab_follow = st.tabs(
+        ["Attendance", "Schedule compliance", "Employees", "Hours worked", "Security", "Follow-up"]
     )
 
     with tab_att:
+        st.subheader("Attendance and on-time rate per day")
+        rates = analytics.compliance_trend(compliance)
+        if rates.empty:
+            st.caption("No finished scheduled blocks in the selected range.")
+        else:
+            st.altair_chart(_line_by_category(rates, "Percent", series_title="Measure", y_domain=[0, 100]),
+                            use_container_width=True)
         st.subheader("People present per day")
         trend = analytics.presence_trend(in_range, start, end)
         if trend.empty or trend.shape[1] == 0:
@@ -1069,11 +1116,89 @@ def render_analytics_view():
                            "block": "Block", "scheduled": "Scheduled", "time_in": "Time in", "time_out": "Time out",
                            "minutes_late": "Min late", "minutes_undertime": "Min undertime", "result": "Result"},
         )
+        st.download_button(
+            "Download schedule compliance (CSV)",
+            data=export_utils.convert_df_to_csv(compliance) if not compliance.empty else b"",
+            file_name=f"schedule_compliance_{start:%Y%m%d}-{end:%Y%m%d}.csv", mime="text/csv",
+            disabled=compliance.empty, key="analytics_compliance_csv",
+        )
+        st.subheader("Issues by weekday")
+        st.caption("Shows recurring patterns, for example more late arrivals on Mondays.")
+        pattern = analytics.weekday_pattern(compliance)
+        if pattern.empty or pattern["Blocks"].sum() == 0:
+            st.caption("No late arrivals, undertime, missing time-outs or absences in the selected range.")
+        else:
+            st.altair_chart(_bar(pattern, "weekday", "Blocks", x_title=None, stack_field="Result"),
+                            use_container_width=True)
         st.subheader("Arrival time distribution")
         hist = analytics.arrival_histogram(in_range).reset_index(names="Hour")
         if not hist.empty:
             st.altair_chart(_bar(hist, "Hour", "Arrivals", x_title="Hour of first arrival", color="#2563eb"),
                             use_container_width=True)
+
+    with tab_emp:
+        st.subheader("Employee scorecard")
+        st.caption("One row per employee for the selected range, lowest on-time rate first.")
+        scorecard = analytics.employee_scorecard(compliance, in_range)
+        if scorecard.empty:
+            st.caption("No scheduled blocks or attendance in the selected range.")
+        else:
+            st.dataframe(
+                scorecard, hide_index=True, use_container_width=True,
+                column_config={
+                    "Attendance %": st.column_config.ProgressColumn("Attendance %", min_value=0, max_value=100,
+                                                                    format="%.0f%%"),
+                    "On-time %": st.column_config.ProgressColumn("On-time %", min_value=0, max_value=100,
+                                                                 format="%.0f%%"),
+                },
+            )
+            st.download_button(
+                "Download scorecard (CSV)", data=export_utils.convert_df_to_csv(scorecard),
+                file_name=f"employee_scorecard_{start:%Y%m%d}-{end:%Y%m%d}.csv", mime="text/csv",
+                key="analytics_scorecard_csv",
+            )
+
+            st.subheader("Employee detail")
+            labels = {f"{r['Employee ID']} — {r['Name']}": r["Employee ID"] for r in scorecard.to_dict("records")}
+            choice = st.selectbox("Employee", list(labels), key="analytics_employee")
+            emp_id = labels.get(choice)
+            if emp_id is not None:
+                emp_comp = compliance[compliance["employee_id"] == emp_id] if not compliance.empty else compliance
+                emp_prev = prev_compliance[prev_compliance["employee_id"] == emp_id] \
+                    if not prev_compliance.empty else prev_compliance
+                emp_days = in_range[in_range["employee_id"] == emp_id]
+                emp_now = analytics.period_kpis(emp_comp, emp_days)
+                prev_days = analytics.filter_range(daily, prev_start, prev_end, category_filter)
+                emp_before = analytics.period_kpis(emp_prev, prev_days[prev_days["employee_id"] == emp_id])
+                e1, e2, e3, e4 = st.columns(4)
+                with e1:
+                    st.metric("Attendance", _fmt(emp_now["attendance_pct"], "%"), border=True,
+                              delta=_delta(emp_now["attendance_pct"], emp_before["attendance_pct"], " pts"))
+                with e2:
+                    st.metric("On time", _fmt(emp_now["on_time_pct"], "%"), border=True,
+                              delta=_delta(emp_now["on_time_pct"], emp_before["on_time_pct"], " pts"))
+                with e3:
+                    st.metric("Avg minutes late", _fmt(emp_now["avg_minutes_late"], " min"), border=True,
+                              help="Average over late blocks only.")
+                with e4:
+                    st.metric("Avg hours per day", _fmt(emp_now["avg_hours"], " h", 2), border=True)
+                emp_rates = analytics.compliance_trend(emp_comp)
+                if not emp_rates.empty:
+                    st.altair_chart(_line_by_category(emp_rates, "Percent", series_title="Measure",
+                                                      y_domain=[0, 100]), use_container_width=True)
+                flagged_emp = emp_comp[emp_comp["result"] != analytics.RESULT_ON_TIME] \
+                    if not emp_comp.empty else emp_comp
+                if flagged_emp.empty:
+                    st.caption("No issues for this employee in the selected range.")
+                else:
+                    st.dataframe(
+                        flagged_emp.drop(columns=["employee_id", "full_name", "category"])
+                        .sort_values("date", ascending=False),
+                        hide_index=True, use_container_width=True,
+                        column_config={"date": "Date", "block": "Block", "scheduled": "Scheduled",
+                                       "time_in": "Time in", "time_out": "Time out", "minutes_late": "Min late",
+                                       "minutes_undertime": "Min undertime", "result": "Result"},
+                    )
 
     with tab_hours:
         st.subheader("Hours worked by category")
