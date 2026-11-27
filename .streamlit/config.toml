@@ -1,7 +1,8 @@
 # Dashboard settings shared by everyone who runs this project.
 
 [client]
-# Hide Streamlit's own menu (Rerun, Auto rerun, Clear cache, Print, Record
-# screen, theme picker) and the Deploy button. Light/dark mode follows the
-# Windows setting automatically.
+# Hide Streamlit's developer and extra options (Rerun, Auto rerun, Clear cache,
+# Print, Record screen) and the Deploy button. The top-right menu keeps only
+# the About item set in app_dashboard.py and the theme picker (Light, Dark,
+# or System to follow the Windows setting).
 toolbarMode = "minimal"
