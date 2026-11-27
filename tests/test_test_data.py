@@ -59,7 +59,8 @@ class TestLoadAndClear(TestDataCase):
         self.assertEqual(source, "custom")
         self.assertEqual([b["label"] for b in blocks], ["MLS 315 (R206)"])
         self.assertEqual(self.db.effective_schedule("TEST-N01", NOW.date())[0], "template")
-        self.assertEqual(self.count("SELECT COUNT(*) FROM logs WHERE date > ?", NOW.date().isoformat()), 0,
+        self.assertEqual(self.count("SELECT COUNT(*) FROM logs WHERE date > ? AND employee_id GLOB 'TEST-*'",
+                                    NOW.date().isoformat()), 0,
                          "no scans in the future")
         self.assertEqual(self.count("SELECT COUNT(*) FROM employees"), 7)
         actions = [e["action"] for e in self.db.list_audit_log()]
