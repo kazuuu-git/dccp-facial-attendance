@@ -14,8 +14,10 @@ Security:
 - An employee only ever sees their own records.
 """
 
+import calendar
 import hashlib
 import hmac
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
@@ -29,12 +31,21 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
 
+from src.dashboard import analytics
 from src.database import portal_accounts as pa
+from src.portal.data import MONTHS, EmployeeData
 from src.database.db_manager import AttendanceDatabase
 
 HERE = Path(__file__).resolve().parent
 COOKIE = "dccp_portal"
 templates = Jinja2Templates(directory=str(HERE / "templates"))
+
+# Day status -> CSS class used by the attendance calendar.
+STATUS_CLASS = {
+    analytics.DAY_ON_TIME: "ok", analytics.DAY_ISSUE: "late", analytics.DAY_NO_TIME_OUT: "noout",
+    analytics.DAY_ABSENT: "absent", analytics.DAY_PART_ABSENT: "absent", analytics.DAY_UNSCHEDULED: "extra",
+    analytics.DAY_SCHEDULED: "pending", analytics.DAY_NO_SCHEDULE: "none", analytics.DAY_NOT_ENROLLED: "none",
+}
 
 LOGIN_MESSAGES = {
     pa.INVALID: "Wrong Employee ID or password.",
@@ -164,21 +175,111 @@ async def logout(request: Request):
     return response
 
 
+def _data(request: Request, emp_id: str) -> EmployeeData:
+    return EmployeeData(request.app.state.db, emp_id)
+
+
+def _greeting(now: datetime) -> str:
+    return "Good morning" if now.hour < 12 else "Good afternoon" if now.hour < 18 else "Good evening"
+
+
 async def home(request: Request):
     emp_id, redirect = _require(request)
     if redirect:
         return redirect
-    employee = request.app.state.db.get_employee(emp_id) or {"employee_id": emp_id, "full_name": emp_id}
-    return _page(request, "home.html", employee=employee, tab="home",
+    data = _data(request, emp_id)
+    return _page(request, "home.html", tab="home", employee=data.employee, now=data.now,
+                 greeting=_greeting(data.now), blocks=data.today_blocks(), counts=data.month_counts(),
+                 reminders=data.reminders(), month_name=MONTHS[data.today.month - 1],
                  welcome=request.query_params.get("welcome") == "1")
 
 
-async def coming_soon(request: Request):
+def _month_param(request: Request, today: date):
+    try:
+        year, month = (int(x) for x in request.query_params.get("m", "").split("-"))
+        if 2000 <= year <= 2100 and 1 <= month <= 12:
+            return year, month
+    except ValueError:
+        pass
+    return today.year, today.month
+
+
+async def attendance(request: Request):
     emp_id, redirect = _require(request)
     if redirect:
         return redirect
-    tab = request.url.path.strip("/")
-    return _page(request, "coming_soon.html", tab=tab, title=tab.capitalize())
+    data = _data(request, emp_id)
+    year, month = _month_param(request, data.today)
+    days = data.month_days(year, month)
+    prev_m = date(year, month, 1) - timedelta(days=1)
+    next_m = date(year + (month == 12), month % 12 + 1, 1)
+    selected = None
+    try:
+        picked = date.fromisoformat(request.query_params.get("day", ""))
+        if picked.year == year and picked.month == month:
+            selected = picked
+    except ValueError:
+        pass
+    if selected is None and year == data.today.year and month == data.today.month:
+        selected = data.today
+    weeks = calendar.Calendar(firstweekday=6).monthdatescalendar(year, month)
+    by_day = {r["date"]: r for r in days.to_dict("records")}
+    return _page(request, "attendance.html", tab="attendance", employee=data.employee,
+                 year=year, month=month, month_name=MONTHS[month - 1], weeks=weeks, by_day=by_day,
+                 today=data.today, selected=selected, detail=data.day_detail(selected) if selected else None,
+                 counts=analytics.dtr_status_counts(days), status_class=STATUS_CLASS,
+                 prev_m=f"{prev_m.year}-{prev_m.month:02d}", next_m=f"{next_m.year}-{next_m.month:02d}",
+                 show_next=next_m <= data.today.replace(day=1), logs=data.recent_logs(14))
+
+
+async def dtr_csv(request: Request):
+    emp_id, redirect = _require(request)
+    if redirect:
+        return redirect
+    data = _data(request, emp_id)
+    year, month = _month_param(request, data.today)
+    csv = data.dtr(year, month).to_csv(index=False)
+    return Response(csv, media_type="text/csv", headers={
+        "Content-Disposition": f'attachment; filename="DTR_{emp_id}_{year}-{month:02d}.csv"'})
+
+
+async def schedule(request: Request):
+    emp_id, redirect = _require(request)
+    if redirect:
+        return redirect
+    data = _data(request, emp_id)
+    return _page(request, "schedule.html", tab="schedule", employee=data.employee, week=data.week(),
+                 source=data.schedule_source())
+
+
+PROFILE_FIELDS = [("full_name", "Full name"), ("email", "Email"), ("contact_number", "Contact number")]
+
+
+async def profile(request: Request):
+    emp_id, redirect = _require(request)
+    if redirect:
+        return redirect
+    data = _data(request, emp_id)
+    message, error, values, reason = None, None, None, ""
+    if request.method == "POST":
+        form = await request.form()
+        if not _csrf_ok(request, form):
+            return PlainTextResponse("Your session expired. Please reload the page.", status_code=403)
+        values = {f: str(form.get(f, "")) for f, _ in PROFILE_FIELDS}
+        reason = str(form.get("reason", "")).strip()
+        try:
+            if not reason:
+                raise ValueError("Please say why the details should change.")
+            ticket_id = request.app.state.db.create_ticket(emp_id, values, reason=reason,
+                                                           submitted_by=pa.portal_actor(emp_id))
+            message, values, reason = f"Request #{ticket_id} sent to HR. You will see the decision here.", None, ""
+        except (ValueError, KeyError) as e:
+            error = str(e)
+        data = _data(request, emp_id)
+    account = _accounts(request).get(emp_id) or {}
+    return _page(request, "profile.html", tab="profile", employee=data.employee, tickets=data.tickets(),
+                 fields=PROFILE_FIELDS, values=values or data.employee, message=message, error=error, reason=reason,
+                 last_login=account.get("last_login_at"), field_labels=dict(PROFILE_FIELDS + [("category", "Category")]))
 
 
 def create_app(db_path: Optional[str] = None) -> Starlette:
@@ -189,9 +290,10 @@ def create_app(db_path: Optional[str] = None) -> Starlette:
             Route("/change-password", change_password, methods=["GET", "POST"]),
             Route("/logout", logout, methods=["GET", "POST"]),
             Route("/home", home),
-            Route("/attendance", coming_soon),
-            Route("/schedule", coming_soon),
-            Route("/profile", coming_soon),
+            Route("/attendance", attendance),
+            Route("/attendance/dtr.csv", dtr_csv),
+            Route("/schedule", schedule),
+            Route("/profile", profile, methods=["GET", "POST"]),
             Mount("/static", StaticFiles(directory=str(HERE / "static")), name="static"),
         ],
         middleware=[Middleware(SecurityHeaders)],

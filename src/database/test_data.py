@@ -12,7 +12,9 @@ removed without touching real records:
   part-day and whole-day absences (DAY_PATTERN), and TEST-F03 attends a
   Sunday make-up class (attended without a schedule);
 - blocked attempts, including a recent burst that raises a security alert;
-- example ticket requests.
+- example ticket requests;
+- employee portal accounts for every TEST- employee, all with the password
+  TEST_PORTAL_PASSWORD below (already set, no first-login change needed).
 
 Loading again first clears the previous test data, so the dates move up to today.
 The audit log keeps one entry for each load and clear (it is never edited).
@@ -32,6 +34,8 @@ from src.database import schedule_rules
 from src.database.db_manager import EMPLOYEE_CATEGORIES, SYSTEM_ACTOR, AttendanceDatabase
 
 TEST_PREFIX = "TEST-"
+# Portal password for the TEST- accounts (test data only; never used for real employees).
+TEST_PORTAL_PASSWORD = "Portal-Test-2026"
 _GLOB = TEST_PREFIX + "*"  # case-sensitive match in SQLite
 FACULTY, NON_TEACHING, IT_ADMIN = EMPLOYEE_CATEGORIES
 LOG_TIME = "%I:%M:%S %p"
@@ -234,7 +238,26 @@ def load_test_data(
 
     counts["tickets"] = len(db.create_example_tickets(
         actor=actor, employee_ids=[e[0] for e in TEST_EMPLOYEES]))
+    counts["portal_accounts"] = _create_portal_accounts(db, actor, now)
     return counts
+
+
+def _create_portal_accounts(db: AttendanceDatabase, actor: str, now: datetime) -> int:
+    """Active portal accounts for the TEST- employees (password TEST_PORTAL_PASSWORD)."""
+    from src.database.portal_accounts import hash_password
+
+    stamp = now.strftime("%Y-%m-%d %H:%M:%S")
+    with db._write_transaction() as cursor:
+        for emp_id, *_ in TEST_EMPLOYEES:
+            cursor.execute(
+                "INSERT OR REPLACE INTO portal_accounts (employee_id, password_hash, must_change, temp_expires_at, "
+                "failed_attempts, locked_until, disabled, created_at, updated_at, password_changed_at) "
+                "VALUES (?, ?, 0, NULL, 0, NULL, 0, ?, ?, ?);",
+                (emp_id, hash_password(TEST_PORTAL_PASSWORD), stamp, stamp, stamp),
+            )
+        db._write_audit(cursor, actor, "PORTAL_ACCOUNT_CREATED", TEST_PREFIX + "*",
+                        {"test_accounts": len(TEST_EMPLOYEES)})
+    return len(TEST_EMPLOYEES)
 
 
 def _passed(employee_id: str, day: date, t_in: datetime, t_out: Optional[datetime], rng: random.Random) -> tuple:

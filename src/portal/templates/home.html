@@ -1,9 +1,68 @@
 {% extends "base.html" %}
 {% block content %}
 {% if welcome %}<div class="alert ok" role="status">Your password is set. Welcome to the portal!</div>{% endif %}
-<section class="card">
-  <p class="muted small">{{ employee.employee_id }}{% if employee.category %} · {{ employee.category }}{% endif %}</p>
-  <h1>Hi, {{ employee.full_name }}</h1>
-  <p class="muted">Today's classes, reminders and this month's summary will appear here.</p>
+
+{% set first_name = employee.full_name.split(" ")[0] if employee and employee.full_name else "" %}
+{% set next = (blocks | selectattr("status", "equalto", "upcoming") | list | first) %}
+<section class="hero">
+  <div class="date">{{ now.strftime("%A, %B %d").replace(" 0", " ") }}</div>
+  <h1>{{ greeting }}, {{ first_name }}</h1>
+  {% if next %}
+    <div class="hero-next">
+      <div>
+        <div class="label">Next</div>
+        <div class="when">{{ next.when.split(" – ")[0] }}</div>
+      </div>
+      <div class="what">{{ next.label }}</div>
+    </div>
+  {% elif blocks %}
+    <div class="hero-next"><div class="what">No more classes or work blocks today.</div></div>
+  {% else %}
+    <div class="hero-next"><div class="what">Nothing scheduled today.</div></div>
+  {% endif %}
 </section>
+
+<section class="section">
+  <div class="section-title"><h2>Today</h2><a href="/schedule">Full schedule</a></div>
+  <div class="card">
+    {% if blocks %}
+    <ul class="timeline">
+      {% for b in blocks %}
+      <li>
+        <div class="time">{{ b.when.split(" – ")[0] }}<small>to {{ b.when.split(" – ")[1] }}</small></div>
+        <div class="body {{ b.status }}">
+          <div class="title">{{ b.label }}</div>
+          <div class="note">{{ b.note }}</div>
+          <span class="pill {{ b.status }}">{{ {"ok": "On time", "late": "Late / left early", "absent": "Absent",
+            "noout": "No time-out", "upcoming": "Upcoming", "active": "In progress", "waiting": "Not timed in"}[b.status] }}</span>
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <div class="empty">No classes or work blocks today.</div>
+    {% endif %}
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-title"><h2>{{ month_name }} so far</h2><a href="/attendance">Calendar</a></div>
+  <div class="tiles">
+    <div class="tile"><div class="num">{{ counts.on_time }}</div><div class="lbl"><span class="dot ok"></span>On time</div></div>
+    <div class="tile"><div class="num">{{ counts.late }}</div><div class="lbl"><span class="dot late"></span>Late</div></div>
+    <div class="tile"><div class="num">{{ counts.absent }}</div><div class="lbl"><span class="dot absent"></span>Absent</div></div>
+    <div class="tile"><div class="num">{{ counts.no_out }}</div><div class="lbl"><span class="dot noout"></span>No out</div></div>
+  </div>
+</section>
+
+{% if reminders %}
+<section class="section">
+  <div class="section-title"><h2>Reminders</h2></div>
+  <div class="card">
+    <ul class="notes">
+      {% for r in reminders %}<li class="{{ r.kind }}"><span class="dot"></span><span>{{ r.text }}</span></li>{% endfor %}
+    </ul>
+  </div>
+</section>
+{% endif %}
 {% endblock %}

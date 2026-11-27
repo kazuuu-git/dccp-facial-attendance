@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}Profile · DCCP Employee Portal{% endblock %}
+{% block content %}
+{% set initials = (employee.full_name.split(" ")[0][:1] ~ (employee.full_name.split(" ")[-1][:1] if employee.full_name.split(" ")|length > 1 else "")) | upper %}
+<section class="card person">
+  <span class="avatar" aria-hidden="true">{{ initials }}</span>
+  <div>
+    <div class="name">{{ employee.full_name }}</div>
+    <div class="muted small">{{ employee.employee_id }}{% if employee.category %} · {{ employee.category }}{% endif %}</div>
+  </div>
+</section>
+
+{% if message %}<div class="alert ok" role="status">{{ message }}</div>{% endif %}
+{% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
+
+<section class="section">
+  <div class="section-title"><h2>My details</h2></div>
+  <div class="card">
+    <dl class="details">
+      <div><dt>Full name</dt><dd>{{ employee.full_name }}</dd></div>
+      <div><dt>Category</dt><dd>{{ employee.category or "—" }}</dd></div>
+      <div><dt>Email</dt><dd>{{ employee.email or "—" }}</dd></div>
+      <div><dt>Contact number</dt><dd>{{ employee.contact_number or "—" }}</dd></div>
+    </dl>
+    <details class="request mt-14" {{ "open" if error }}>
+      <summary>Request a change</summary>
+      <p class="muted small mt-0">HR reviews every request. Your details change only after it is approved.</p>
+      <form method="post" action="/profile">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        {% for name, label in fields %}
+        <label for="{{ name }}">{{ label }}</label>
+        <input id="{{ name }}" name="{{ name }}" value="{{ values[name] or '' }}"
+               {{ 'required' if name == 'full_name' }} {{ 'type=email' if name == 'email' }}>
+        {% endfor %}
+        <label for="reason">Reason</label>
+        <textarea id="reason" name="reason" required placeholder="For example: new mobile number">{{ reason or "" }}</textarea>
+        <button type="submit" class="btn">Send request</button>
+      </form>
+    </details>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-title"><h2>My requests</h2></div>
+  <div class="card">
+    {% for t in tickets %}
+    <div class="req">
+      <div>
+        <div class="what">#{{ t.id }} · {% for f, v in t.requested_changes.items() %}{{ field_labels.get(f, f) }}{{ ", " if not loop.last }}{% endfor %}</div>
+        <div class="when">{{ t.created_at[:16] }}{% if t.resolution_note %} · HR: {{ t.resolution_note }}{% endif %}</div>
+      </div>
+      <span class="pill status-{{ t.status }}">{{ t.status.capitalize() }}</span>
+    </div>
+    {% else %}
+    <div class="empty">No requests yet.</div>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-title"><h2>Account</h2>{% if last_login %}<span class="muted">Last sign-in {{ last_login[:16] }}</span>{% endif %}</div>
+  <div class="card rows">
+    <a class="row" href="/change-password">Change password <span class="chev">&#8250;</span></a>
+    <form method="post" action="/logout">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" class="row danger">Sign out</button>
+    </form>
+  </div>
+</section>
+{% endblock %}

@@ -1,18 +1,23 @@
 {% extends "base.html" %}
 {% block title %}Sign in · DCCP Employee Portal{% endblock %}
 {% block content %}
-<section class="card narrow">
-  <h1>Sign in</h1>
-  <p class="muted">See your attendance, schedule and Daily Time Record.</p>
-  {% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
-  <form method="post" action="/login" autocomplete="on">
-    <label for="employee_id">Employee ID</label>
-    <input id="employee_id" name="employee_id" value="{{ employee_id }}" autocomplete="username"
-           autocapitalize="characters" spellcheck="false" required autofocus>
-    <label for="password">Password</label>
-    <input id="password" name="password" type="password" autocomplete="current-password" required>
-    <button type="submit" class="primary">Sign in</button>
-  </form>
-  <p class="muted small">No account or forgot your password? Ask HR. They will give you a temporary password.</p>
-</section>
+<div class="auth-card">
+  <div class="auth-brand">
+    <span class="mark">DCCP</span>
+    <h1>Employee Portal</h1>
+    <p class="muted">Your attendance, schedule and Daily Time Record.</p>
+  </div>
+  <section class="card">
+    {% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
+    <form method="post" action="/login" autocomplete="on">
+      <label for="employee_id" class="mt-0">Employee ID</label>
+      <input id="employee_id" name="employee_id" value="{{ employee_id }}" autocomplete="username"
+             autocapitalize="characters" spellcheck="false" required autofocus>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button type="submit" class="btn">Sign in</button>
+    </form>
+  </section>
+  <p class="muted small center">No account or forgot your password? Ask HR for a temporary password.</p>
+</div>
 {% endblock %}

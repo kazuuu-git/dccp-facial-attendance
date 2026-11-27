@@ -167,7 +167,7 @@ class TestAccounts(AccountCase):
         self.db.delete_employee("SYN-1")
         self.assertIsNone(self.accounts.get("SYN-1"))
         test_data.load_test_data(self.db)
-        self.accounts.create("TEST-F01")
+        self.assertIsNotNone(self.accounts.get("TEST-F01"), "Load Test Data creates test accounts")
         test_data.clear_test_data(self.db)
         self.assertIsNone(self.accounts.get("TEST-F01"))
 

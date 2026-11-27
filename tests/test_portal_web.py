@@ -154,7 +154,7 @@ class TestSignIn(PortalCase):
 
     def test_names_are_escaped(self):
         self.sign_in_active()
-        _, _, page = self.browser.get("/home")
+        _, _, page = self.browser.get("/profile")
         self.assertIn("Alpha &lt;b&gt;Person&lt;/b&gt;", page)
         self.assertNotIn("<b>Person</b>", page)
 
@@ -169,7 +169,7 @@ class TestSessionsAndSecurity(PortalCase):
     def test_sign_out_ends_the_session(self):
         self.sign_in_active()
         old = self.browser.cookie()
-        csrf = self.browser.csrf("/home")
+        csrf = self.browser.csrf("/profile")
         status, headers, _ = self.browser.post("/logout", {"csrf": csrf})
         self.assertEqual((status, headers["location"]), (303, "/login"))
         self.assertIsNone(self.accounts.session_employee(old), "token no longer valid on the server")

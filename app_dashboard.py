@@ -148,7 +148,8 @@ def main():
     with st.sidebar.expander("Test Data"):
         st.caption("Adds 6 TEST- employees with schedules (including a weekly class timetable), "
                    "30 days of attendance, blocked attempts and tickets. Real records are not touched. "
-                   "Loading again refreshes the dates to today.")
+                   "Loading again refreshes the dates to today. Test employees can sign in to the "
+                   "Employee Portal with the test password in src/database/test_data.py.")
         if st.button("Load Test Data", icon=":material/dataset:", use_container_width=True, key="load_test_data"):
             result = test_data.load_test_data(AttendanceDatabase(), actor=ui_views.DASHBOARD_ACTOR)
             st.session_state["schedules_flash"] = (
