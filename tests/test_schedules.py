@@ -240,6 +240,51 @@ class TestPages(DbCase):
         st.dataframe.assert_called()
         self.assertTrue(st.download_button.call_args.kwargs["file_name"].startswith("DTR_F1_"))
 
+    def test_schedules_page_shows_weekly_calendar(self):
+        st = fake_st()
+        self.render(ui_views.render_schedules_view, st)
+        pages = [c.args[0] for c in st.html.call_args_list]
+        self.assertEqual(len(pages), 2, "one calendar on each editing tab")
+        self.assertIn("SAMPLE class A", pages[0])
+        self.assertIn("7:30 - 8:50", pages[0])
+
+
+class TestWeekCalendar(unittest.TestCase):
+    def test_blocks_placed_by_day_and_time(self):
+        from src.dashboard.schedule_calendar import HOUR_PX, week_calendar_html
+        page = week_calendar_html([
+            {"day": "Tue", "start": "07:30", "end": "08:30", "label": "MLS 315 (R206)"},
+            {"day": "Fri", "start": "15:30", "end": "16:30", "label": "MLS 313 (A403)"},
+            {"day": "Fri", "start": "16:30", "end": "19:30", "label": "MLS 315L (A204A)"},
+        ], today_weekday=4)
+        heads = page.split('class="dccp-cal-head')[1:]
+        self.assertEqual([h.split(">")[1].split("<")[0] for h in heads],
+                         ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"], "week starts on Sunday")
+        self.assertIn("dccp-cal-today", heads[5], "Friday highlighted")
+        self.assertIn("7:30 - 8:30", page)
+        self.assertIn("4:30 - 7:30", page)
+        self.assertIn(f"top:{0.5 * HOUR_PX:.1f}px;height:{HOUR_PX:.1f}px", page, "7:30-8:30 from a 7am start")
+        self.assertIn(f"height:{3 * HOUR_PX:.1f}px", page, "three-hour lab")
+        self.assertIn(">7am<", page)
+        self.assertIn(">8pm<", page)
+        self.assertNotIn("No scheduled blocks", page)
+
+    def test_range_widens_labels_are_escaped_and_bad_rows_skipped(self):
+        from src.dashboard.schedule_calendar import week_calendar_html
+        page = week_calendar_html([
+            {"day": "Sat", "start": "06:00", "end": "07:00", "label": "<b>x</b>"},
+            {"day": "Sun", "start": "21:00", "end": "22:30", "label": "Late class"},
+            {"day": "Mon", "start": "10:00", "end": "09:00", "label": "invalid"},
+            {"day": "Nope", "start": "10:00", "end": "11:00", "label": "invalid day"},
+        ])
+        self.assertIn(">6am<", page)
+        self.assertIn(">10pm<", page)
+        self.assertIn("&lt;b&gt;x&lt;/b&gt;", page)
+        self.assertNotIn("<b>x</b>", page)
+        self.assertNotIn("invalid", page)
+        self.assertNotIn("dccp-cal-today", page.split("</style>")[1])
+        self.assertIn("No scheduled blocks", week_calendar_html([]))
+
 
 if __name__ == "__main__":
     unittest.main()

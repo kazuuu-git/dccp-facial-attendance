@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from src.dashboard import analytics, export_utils
+from src.dashboard.schedule_calendar import week_calendar_html
 from src.database.db_manager import (
     ALERT_THRESHOLD,
     ALERT_WINDOW_MINUTES,
@@ -757,6 +758,13 @@ def _schedule_editor(frame, key):
     )
 
 
+def _render_week_calendar(frame):
+    """Weekly calendar of the blocks in the editor (including unsaved edits); today is highlighted."""
+    st.markdown("**Weekly view**")
+    st.html(week_calendar_html(_frame_to_blocks(frame), today_weekday=datetime.now().weekday()))
+    st.caption("Shows the table below, including changes not saved yet.")
+
+
 def render_schedules_view():
     inject_custom_css()
     _header(
@@ -795,7 +803,11 @@ def render_schedules_view():
                 else:
                     st.warning(f"{emp_id} has no category, so no template applies. Set their category in "
                                "Manage Personnel or give them their own schedule here.")
+                calendar_slot = st.container()
+                st.markdown("**Edit blocks**")
                 edited = _schedule_editor(_blocks_frame(own or template), key=f"schedule_editor_{emp_id}")
+                with calendar_slot:
+                    _render_week_calendar(edited)
                 col_from, col_to = st.columns(2)
                 with col_from:
                     valid_from = st.date_input("Valid from (optional, e.g. semester start)",
@@ -833,7 +845,11 @@ def render_schedules_view():
         category = st.selectbox("Category", EMPLOYEE_CATEGORIES, key="schedule_template_category")
         template = [r for r in rows if r["owner_type"] == schedule_rules.OWNER_TEMPLATE and r["owner_id"] == category]
         st.caption("Applies to every employee in this category who has no schedule of their own.")
+        calendar_slot = st.container()
+        st.markdown("**Edit blocks**")
         edited_tpl = _schedule_editor(_blocks_frame(template), key=f"template_editor_{category}")
+        with calendar_slot:
+            _render_week_calendar(edited_tpl)
         if st.button("Save template", type="primary", key=f"template_save_{category}"):
             try:
                 db.save_template(category, _frame_to_blocks(edited_tpl), actor=DASHBOARD_ACTOR)
