@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block content %}
+{% if welcome %}<div class="alert ok" role="status">Your password is set. Welcome to the portal!</div>{% endif %}
+<section class="card">
+  <p class="muted small">{{ employee.employee_id }}{% if employee.category %} · {{ employee.category }}{% endif %}</p>
+  <h1>Hi, {{ employee.full_name }}</h1>
+  <p class="muted">Today's classes, reminders and this month's summary will appear here.</p>
+</section>
+{% endblock %}

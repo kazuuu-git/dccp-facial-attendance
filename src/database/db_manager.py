@@ -304,6 +304,21 @@ class AttendanceDatabase:
                 """
             )
 
+            # 7. Portal sign-in sessions. Only a SHA-256 of each session token is
+            #    stored, so a copy of the database cannot be used to sign in.
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS portal_sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    employee_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    last_seen_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL
+                );
+                """
+            )
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_portal_sessions_emp ON portal_sessions(employee_id);")
+
     # ------------------------------------------------------------------ audit
 
     @staticmethod
@@ -537,6 +552,7 @@ class AttendanceDatabase:
                 return False
             cursor.execute("DELETE FROM employees WHERE employee_id = ?;", (employee_id,))
             cursor.execute("DELETE FROM portal_accounts WHERE employee_id = ?;", (employee_id,))
+            cursor.execute("DELETE FROM portal_sessions WHERE employee_id = ?;", (employee_id,))
             cursor.execute("DELETE FROM schedule_blocks WHERE owner_type = ? AND owner_id = ?;",
                            (schedule_rules.OWNER_EMPLOYEE, employee_id))
             pending = [r[0] for r in cursor.execute(
@@ -1055,6 +1071,7 @@ class AttendanceDatabase:
                 counts["tickets_removed"] = cursor.execute("SELECT COUNT(*) FROM tickets;").fetchone()[0]
                 cursor.execute("DELETE FROM employees;")
                 cursor.execute("DELETE FROM portal_accounts;")
+                cursor.execute("DELETE FROM portal_sessions;")
                 cursor.execute("DELETE FROM tickets;")
                 cursor.execute("DELETE FROM schedule_blocks WHERE owner_type = ?;", (schedule_rules.OWNER_EMPLOYEE,))
                 print("[DB] Cleared all enrolled employee profiles.")

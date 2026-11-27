@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#1e3a8a">
+  <title>{% block title %}DCCP Employee Portal{% endblock %}</title>
+  <link rel="stylesheet" href="/static/portal.css">
+</head>
+<body class="{% if tab %}has-nav{% endif %}">
+  <header class="topbar">
+    <div class="brand">DCCP <span>Employee Portal</span></div>
+    {% if tab %}
+    <form method="post" action="/logout" class="logout">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" class="link">Sign out</button>
+    </form>
+    {% endif %}
+  </header>
+  <main class="page">
+    {% block content %}{% endblock %}
+  </main>
+  {% if tab %}
+  <nav class="tabs" aria-label="Portal sections">
+    <a href="/home" class="{{ 'active' if tab == 'home' }}"><span class="ico" aria-hidden="true">⌂</span>Home</a>
+    <a href="/attendance" class="{{ 'active' if tab == 'attendance' }}"><span class="ico" aria-hidden="true">▦</span>Attendance</a>
+    <a href="/schedule" class="{{ 'active' if tab == 'schedule' }}"><span class="ico" aria-hidden="true">◷</span>Schedule</a>
+    <a href="/profile" class="{{ 'active' if tab == 'profile' }}"><span class="ico" aria-hidden="true">☺</span>Profile</a>
+  </nav>
+  {% endif %}
+</body>
+</html>

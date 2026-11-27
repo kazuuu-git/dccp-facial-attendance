@@ -27,6 +27,10 @@ from src.database.db_manager import SYSTEM_ACTOR, AttendanceDatabase
 TEMP_PASSWORD_HOURS = 72
 MAX_FAILED_ATTEMPTS = 5
 LOCK_MINUTES = 15
+# A signed-in phone stays signed in this long at most, and is signed out
+# after SESSION_IDLE_HOURS without use.
+SESSION_DAYS = 7
+SESSION_IDLE_HOURS = 72
 MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_LENGTH = 128
 
@@ -185,6 +189,7 @@ class PortalAccounts:
             ).rowcount
             if not updated:
                 raise KeyError(f"{employee_id} has no portal account.")
+            cursor.execute("DELETE FROM portal_sessions WHERE employee_id = ?;", (employee_id,))
             self.db._write_audit(cursor, actor, "PORTAL_PASSWORD_RESET", employee_id,
                                  {"temporary_password_expires": expires})
         return temp
@@ -198,6 +203,8 @@ class PortalAccounts:
             ).rowcount
             if not updated:
                 raise KeyError(f"{employee_id} has no portal account.")
+            if disabled:
+                cursor.execute("DELETE FROM portal_sessions WHERE employee_id = ?;", (employee_id,))
             self.db._write_audit(cursor, actor,
                                  "PORTAL_ACCOUNT_DISABLED" if disabled else "PORTAL_ACCOUNT_ENABLED", employee_id)
 
@@ -239,8 +246,12 @@ class PortalAccounts:
                            "last_login_at = ? WHERE employee_id = ?;", (now.strftime(_TS), employee_id))
             return LoginResult(MUST_CHANGE if row["must_change"] else OK, employee_id)
 
-    def change_password(self, employee_id: str, current: str, new: str, now: Optional[datetime] = None) -> None:
-        """Raises ValueError with a message for the employee if it cannot be changed."""
+    def change_password(self, employee_id: str, current: str, new: str, now: Optional[datetime] = None,
+                        keep_session: Optional[str] = None) -> None:
+        """
+        Raises ValueError with a message for the employee if it cannot be changed.
+        Other signed-in sessions are signed out; `keep_session` (a token) stays.
+        """
         employee_id = employee_id.strip()
         now = now or datetime.now()
         problems = password_problems(new, employee_id)
@@ -263,8 +274,60 @@ class PortalAccounts:
                 "WHERE employee_id = ?;",
                 (hash_password(new), now.strftime(_TS), now.strftime(_TS), employee_id),
             )
+            cursor.execute("DELETE FROM portal_sessions WHERE employee_id = ? AND token_hash <> ?;",
+                           (employee_id, _token_hash(keep_session) if keep_session else ""))
             self.db._write_audit(cursor, portal_actor(employee_id), "PORTAL_PASSWORD_CHANGED", employee_id,
                                  {"first_login": bool(row["must_change"])})
+
+
+    # -- sessions (portal sign-in)
+    def start_session(self, employee_id: str, now: Optional[datetime] = None) -> str:
+        """Returns a new random session token for the cookie; only its hash is stored."""
+        now = now or datetime.now()
+        token = secrets.token_urlsafe(32)
+        with self.db._write_transaction() as cursor:
+            cursor.execute("DELETE FROM portal_sessions WHERE expires_at <= ?;", (now.strftime(_TS),))
+            cursor.execute(
+                "INSERT INTO portal_sessions (token_hash, employee_id, created_at, last_seen_at, expires_at) "
+                "VALUES (?, ?, ?, ?, ?);",
+                (_token_hash(token), employee_id, now.strftime(_TS), now.strftime(_TS),
+                 (now + timedelta(days=SESSION_DAYS)).strftime(_TS)),
+            )
+        return token
+
+    def session_employee(self, token: Optional[str], now: Optional[datetime] = None) -> Optional[str]:
+        """
+        Employee ID for a valid session token, or None (unknown, expired, idle
+        too long, or the account was disabled/removed). Refreshes last use.
+        """
+        if not token:
+            return None
+        now = now or datetime.now()
+        with self.db._write_transaction() as cursor:
+            row = cursor.execute(
+                "SELECT s.employee_id, s.last_seen_at, s.expires_at, a.disabled FROM portal_sessions s "
+                "JOIN portal_accounts a ON a.employee_id = s.employee_id WHERE s.token_hash = ?;",
+                (_token_hash(token),),
+            ).fetchone()
+            if row is None:
+                return None
+            expires, last_seen = _parse(row["expires_at"]), _parse(row["last_seen_at"])
+            if row["disabled"] or not expires or expires <= now or not last_seen                     or last_seen + timedelta(hours=SESSION_IDLE_HOURS) <= now:
+                cursor.execute("DELETE FROM portal_sessions WHERE token_hash = ?;", (_token_hash(token),))
+                return None
+            cursor.execute("UPDATE portal_sessions SET last_seen_at = ? WHERE token_hash = ?;",
+                           (now.strftime(_TS), _token_hash(token)))
+            return row["employee_id"]
+
+    def end_session(self, token: Optional[str]) -> None:
+        if not token:
+            return
+        with self.db._write_transaction() as cursor:
+            cursor.execute("DELETE FROM portal_sessions WHERE token_hash = ?;", (_token_hash(token),))
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 def _parse(value: Optional[str]) -> Optional[datetime]:
