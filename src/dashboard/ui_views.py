@@ -273,7 +273,7 @@ def render_logs_view():
     inject_custom_css()
     _header(
         "Live Attendance Logs",
-        "Monitor real-time employee clock-in records and passive anti-spoofing outcomes.",
+        "Scans as they happen, newest first.",
     )
 
     col_cat, col_search, col_status = st.columns(3)
@@ -297,7 +297,7 @@ def render_enrollment_view():
     inject_custom_css()
     _header(
         "Biometric Enrollment Module",
-        "Capture and store mathematical 512-dimensional facial embeddings for new personnel.",
+        "Register a new employee's face and details.",
     )
 
     col_form, col_cam = st.columns([1, 1], gap="large")
@@ -441,7 +441,7 @@ def render_manage_personnel_view():
     inject_custom_css()
     _header(
         "Personnel Directory & Management",
-        "Inspect enrolled personnel, edit their details, and manage active records. Every change is audited.",
+        "View, edit or remove enrolled employees.",
     )
     _show_flash("personnel_flash")
 
@@ -584,8 +584,7 @@ def render_tickets_view():
     inject_custom_css()
     _header(
         "Tickets",
-        "Requests to change an employee's personal details. Approved changes are applied "
-        "automatically and recorded in the Audit Log.",
+        "Employee requests to change their details.",
     )
     _show_flash("tickets_flash")
 
@@ -727,8 +726,7 @@ def render_audit_view():
     inject_custom_css()
     _header(
         "Audit Log",
-        "Every change to employees, tickets and the database, newest first. Each entry is "
-        "cryptographically chained to the previous one, so later edits or deletions are detectable.",
+        "Every change made in the system, newest first.",
     )
 
     db = AttendanceDatabase()
@@ -881,8 +879,7 @@ def render_schedules_view():
     inject_custom_css()
     _header(
         "Schedules",
-        "Weekly class and work schedules used for late, undertime and absence reports and for the "
-        "Daily Time Record. Employees follow their category's template unless they have their own schedule.",
+        "Weekly class and work schedules.",
     )
     _show_flash("schedules_flash")
     st.caption(
@@ -997,8 +994,7 @@ def render_dtr_view():
     inject_custom_css()
     _header(
         "Daily Time Record",
-        "Monthly time record per employee in the layout of CSC Form 48: AM and PM arrival and departure, "
-        "and undertime (late arrival plus early departure, based on the employee's schedule).",
+        "Monthly time record per employee (CSC Form 48).",
     )
     employees = export_utils.fetch_enrolled_employees()
     if employees.empty:
@@ -1129,8 +1125,7 @@ def render_analytics_view():
     inject_custom_css()
     _header(
         "Analytics",
-        "Attendance, punctuality, hours worked and security trends, computed from the attendance log "
-        "and compared with each employee's schedule.",
+        "Attendance, punctuality and security trends.",
     )
 
     logs = export_utils.fetch_attendance_logs()
@@ -1391,7 +1386,7 @@ def render_export_view():
     inject_custom_css()
     _header(
         "Data Export Hub",
-        "Automate CSV data exports for payroll processing and system auditing.",
+        "Download attendance records as CSV.",
     )
 
     df = export_utils.fetch_attendance_logs()

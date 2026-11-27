@@ -10,7 +10,7 @@ from src.database import schedule_rules
 
 # Columns run Sunday to Saturday; schedule_rules weekdays are 0 = Monday.
 DAY_ORDER = [6, 0, 1, 2, 3, 4, 5]
-HOUR_PX = 44
+HOUR_PX = 52
 DEFAULT_FIRST_HOUR = 7
 DEFAULT_LAST_HOUR = 21
 TODAY_TAG = '<span class="dccp-cal-tag">Today</span>'
@@ -88,22 +88,22 @@ def week_calendar_html(blocks: Iterable[dict], today_weekday: Optional[int] = No
     return f"""
 <style>
 .dccp-cal-wrap {{ overflow-x: auto; border: 1px solid rgba(128,128,128,.35); border-radius: 8px; }}
-.dccp-cal {{ min-width: 640px; font-family: inherit; font-size: 12px; color: inherit; position: relative; }}
-.dccp-cal-row {{ display: grid; grid-template-columns: 52px repeat(7, 1fr); }}
-.dccp-cal-head {{ text-align: center; font-weight: 600; padding: 6px 0;
+.dccp-cal {{ min-width: 700px; font-family: inherit; font-size: 0.8125rem; color: inherit; position: relative; }}
+.dccp-cal-row {{ display: grid; grid-template-columns: 56px repeat(7, 1fr); }}
+.dccp-cal-head {{ text-align: center; font-weight: 600; font-size: 0.875rem; padding: 8px 0;
   border-left: 1px solid rgba(128,128,128,.3); border-bottom: 1px solid rgba(128,128,128,.35); }}
 .dccp-cal-corner {{ border-bottom: 1px solid rgba(128,128,128,.35); }}
 .dccp-cal-gutter {{ position: relative; }}
-.dccp-cal-hour {{ position: absolute; right: 6px; transform: translateY(-1px); opacity: .7; font-size: 11px; }}
+.dccp-cal-hour {{ position: absolute; right: 6px; transform: translateY(-1px); opacity: .7; font-size: 0.75rem; }}
 .dccp-cal-col {{ position: relative; border-left: 1px solid rgba(128,128,128,.3);
   background-image: repeating-linear-gradient(to bottom, rgba(128,128,128,.28) 0 1px, transparent 1px {HOUR_PX / 2}px); }}
 .dccp-cal-today {{ background-color: rgba(202,160,0,.18); }}
-.dccp-cal-tag {{ margin-left: 6px; padding: 1px 6px; border-radius: 9px; font-size: 10px; font-weight: 600;
+.dccp-cal-tag {{ margin-left: 6px; padding: 1px 6px; border-radius: 9px; font-size: 0.7rem; font-weight: 600;
   background: #ca9a00; color: #1a1a1a; vertical-align: 1px; }}
 .dccp-cal-event {{ position: absolute; left: 3px; right: 3px; overflow: hidden; border-radius: 4px;
   background: #1e3a6e; border: 1px solid #5b7fc4; color: #fff; box-sizing: border-box; }}
-.dccp-cal-when {{ background: rgba(255,255,255,.10); padding: 1px 5px; font-size: 10.5px; white-space: nowrap; }}
-.dccp-cal-label {{ padding: 2px 5px; line-height: 1.25; }}
+.dccp-cal-when {{ background: rgba(255,255,255,.10); padding: 2px 6px; font-size: 0.75rem; white-space: nowrap; }}
+.dccp-cal-label {{ padding: 3px 6px; line-height: 1.3; font-weight: 500; }}
 .dccp-cal-empty {{ position: absolute; top: 50%; left: 0; right: 0; text-align: center; opacity: .6; }}
 </style>
 <div class="dccp-cal-wrap"><div class="dccp-cal">

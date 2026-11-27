@@ -260,7 +260,8 @@ class TestDtrCalendar(unittest.TestCase):
         self.assertIn(">27<span class=\"dccp-mc-tag\">Today</span>", page)
         self.assertIn("dccp-mc-day absent", page)       # Nov 23, no scans
         self.assertIn("Late or left early", page)        # legend
-        self.assertIn("7:48 AM – 8:55 AM", page)
+        self.assertIn("7:48 AM – 8:55 AM", page)            # full time in the hover text
+        self.assertIn('class="dccp-mc-times">7:48–8:55<', page)  # compact in the box
         # Nov 1 2026 is a Sunday, so the grid starts without blank boxes.
         first_box = page.split('class="dccp-mc-head">Sat</div>')[1]
         self.assertTrue(first_box.startswith('<div class="dccp-mc-day none'))

@@ -6,6 +6,7 @@ st.html; pure function so it can be tested.
 
 import calendar
 import html
+import re
 from datetime import date
 from typing import Dict, Optional
 
@@ -29,19 +30,25 @@ LEGEND_ORDER = [analytics.DAY_ON_TIME, analytics.DAY_ISSUE, analytics.DAY_NO_TIM
                 analytics.DAY_UNSCHEDULED, analytics.DAY_SCHEDULED, analytics.DAY_NO_SCHEDULE]
 WEEK_HEADS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 
+
+def _compact(span: str) -> str:
+    """'7:11 AM – 8:31 AM' -> '7:11–8:31' for the small day boxes (full text stays in the hover)."""
+    return re.sub(r"\s*–\s*", "–", re.sub(r"\s?[AP]M", "", span))
+
 _CSS = """
 <style>
 .dccp-mc-wrap { overflow-x: auto; }
-.dccp-mc { min-width: 640px; display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; font-size: 12px; }
-.dccp-mc-head { text-align: center; font-weight: 600; padding: 4px 0; opacity: .8; }
-.dccp-mc-day { min-height: 78px; border-radius: 6px; padding: 4px 6px; box-sizing: border-box;
+.dccp-mc { min-width: 700px; display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; font-size: 0.875rem;
+  line-height: 1.35; font-variant-numeric: tabular-nums; }
+.dccp-mc-head { text-align: center; font-weight: 600; font-size: 0.875rem; padding: 4px 0; opacity: .75; }
+.dccp-mc-day { min-height: 6.5rem; border-radius: 6px; padding: 0.5rem 0.6rem; box-sizing: border-box;
   border: 1px solid rgba(128,128,128,.3); position: relative; overflow: hidden; }
-.dccp-mc-num { font-weight: 700; font-size: 13px; }
-.dccp-mc-status { font-size: 10.5px; font-weight: 600; margin-top: 1px; }
-.dccp-mc-times { font-size: 10.5px; opacity: .85; line-height: 1.3; margin-top: 2px; }
+.dccp-mc-num { font-weight: 700; font-size: 1rem; }
+.dccp-mc-status { font-size: 0.8125rem; font-weight: 600; margin-top: 0.2rem; }
+.dccp-mc-times { font-size: 0.8125rem; opacity: .85; margin-top: 0.15rem; white-space: nowrap; }
 .dccp-mc-blank { border: none; }
 .dccp-mc-today { box-shadow: inset 0 0 0 2px #ca9a00; }
-.dccp-mc-tag { margin-left: 4px; padding: 0 5px; border-radius: 8px; font-size: 9.5px; font-weight: 600;
+.dccp-mc-tag { margin-left: 4px; padding: 0 5px; border-radius: 8px; font-size: 0.7rem; font-weight: 600;
   background: #ca9a00; color: #1a1a1a; vertical-align: 1px; }
 .dccp-mc .ok { background: rgba(22,163,74,.16); border-color: #16a34a; }
 .dccp-mc .issue { background: rgba(217,119,6,.18); border-color: #d97706; }
@@ -50,7 +57,7 @@ _CSS = """
 .dccp-mc .extra { background: rgba(37,99,235,.14); border-color: #2563eb; }
 .dccp-mc .pending { border-style: dashed; border-color: rgba(128,128,128,.6); }
 .dccp-mc .none { opacity: .55; }
-.dccp-mc-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 8px 0 2px; font-size: 12px; }
+.dccp-mc-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 10px 0 2px; font-size: 0.875rem; }
 .dccp-mc-legend span.sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px;
   border: 1px solid rgba(128,128,128,.5); vertical-align: -2px; margin-right: 5px; }
 .dccp-mc-legend .ok { background: rgba(22,163,74,.35); border-color: #16a34a; }
@@ -77,7 +84,7 @@ def month_calendar_html(days: pd.DataFrame, year: int, month: int, today: Option
             classes = f"dccp-mc-day {css}" + (" dccp-mc-today" if d == today else "")
             tag = '<span class="dccp-mc-tag">Today</span>' if d == today else ""
             hover = "\n".join([f"{d:%a %b %d}: {text}", *info["details"], *[f"In/out: {t}" for t in info["times"]]])
-            times = "<br>".join(html.escape(t) for t in info["times"][:3])
+            times = "<br>".join(html.escape(_compact(t)) for t in info["times"][:3])
             if len(info["times"]) > 3:
                 times += f"<br>+{len(info['times']) - 3} more"
             show_status = info["status"] not in (analytics.DAY_NO_SCHEDULE, analytics.DAY_NOT_ENROLLED) \
