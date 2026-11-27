@@ -301,29 +301,50 @@ class TestPages(DbCase):
         self.assertIn("dccp-mc-day", st.html.call_args.args[0], "month calendar shown")
         self.assertTrue(st.download_button.call_args.kwargs["file_name"].startswith("DTR_F1_"))
 
+    KEY = "schedule_editor_F1"
+
+    def row_ids(self, st):
+        return st.session_state[f"{self.KEY}_rows"]
+
     def test_save_refused_while_a_row_is_invalid(self):
         st = fake_st()
-        bad = pd.DataFrame([{"Day": "Mon", "Start": "3:30", "End": "5:00 PM", "Label": "x", "Remove": False}])
-        st.data_editor.side_effect = lambda frame, **kw: bad
+        self.render(ui_views.render_schedules_view, st)          # fills the rows from the template
+        first = self.row_ids(st)[0]
+        st.session_state[f"{self.KEY}_{first}_start"] = "3:30"   # no AM/PM
         st.button.side_effect = lambda label, **kw: label.startswith("Save as this employee")
         self.render(ui_views.render_schedules_view, st)
         self.assertNotEqual(self.db.effective_schedule("F1", MON)[0], "custom")
         self.assertTrue(any("AM or PM" in c.args[0] for c in st.warning.call_args_list))
         self.assertTrue(any("fix the rows" in c.args[0] for c in st.error.call_args_list))
 
-    def test_ticked_rows_are_deleted_on_save(self):
+    def test_trash_button_deletes_row_and_add_block_adds_one(self):
         st = fake_st()
-        def tick_second(frame, **kw):
-            frame = frame.copy()
-            frame.loc[1, "Remove"] = True
-            return frame
-        st.data_editor.side_effect = tick_second
-        st.button.side_effect = lambda label, **kw: label.startswith("Save as this employee")
-        before = len(self.db.effective_schedule("F1", MON)[1])
         self.render(ui_views.render_schedules_view, st)
-        source, blocks = self.db.effective_schedule("F1", MON)
+        ids = self.row_ids(st)
+        before = len(ids)
+        with mock.patch.object(ui_views, "st", st):
+            ui_views._delete_row(self.KEY, ids[1])               # what the trash button does
+            self.assertNotIn(f"{self.KEY}_{ids[1]}_start", st.session_state)
+            ui_views._add_row(self.KEY)                          # Add block: empty row, ignored until filled
+        self.assertEqual(len(self.row_ids(st)), before)
+        st.button.side_effect = lambda label, **kw: label.startswith("Save as this employee")
+        self.render(ui_views.render_schedules_view, st)
+        self.assertTrue(any("unsaved changes" in c.args[0] for c in st.caption.call_args_list))
+        source, _ = self.db.effective_schedule("F1", MON)
         self.assertEqual(source, "custom")
-        self.assertEqual(len(blocks), before - 1)
+        saved = [r for r in self.db.list_schedule_rows() if r["owner_id"] == "F1"]
+        self.assertEqual(len(saved), before - 1, "the deleted row is gone; the empty new row is ignored")
+
+    def test_discard_restores_the_saved_rows(self):
+        st = fake_st()
+        self.render(ui_views.render_schedules_view, st)
+        ids = list(self.row_ids(st))
+        with mock.patch.object(ui_views, "st", st):
+            original = ui_views._draft_frame(self.KEY)
+            ui_views._delete_row(self.KEY, ids[0])
+            ui_views._load_draft(self.KEY, original)             # what Discard changes does
+            restored = ui_views._draft_frame(self.KEY)
+        self.assertEqual(ui_views._frame_signature(restored), ui_views._frame_signature(original))
 
     def test_schedules_page_shows_weekly_calendar(self):
         st = fake_st()
@@ -358,19 +379,18 @@ class TestTwelveHourEntry(unittest.TestCase):
         self.assertEqual(schedule_rules.normalize_blocks(
             [{"day": "Mon", "start": "3:30 PM", "end": "17:00"}])[0]["start"], "15:30")
 
-    def test_editor_rows_remove_and_problems(self):
+    def test_editor_rows_and_problems(self):
         frame = pd.DataFrame([
-            {"Day": "Mon", "Start": "7:30 AM", "End": "8:50 AM", "Label": "IT 101", "Remove": False},
-            {"Day": "Mon", "Start": "3:30 PM", "End": "5:00 PM", "Label": "IT 205", "Remove": True},
-            {"Day": "Tue", "Start": "3:30", "End": "5:00 PM", "Label": "ambiguous", "Remove": False},
-            {"Day": "Wed", "Start": "5:00 PM", "End": "3:00 PM", "Label": "backwards", "Remove": False},
-            {"Day": None, "Start": None, "End": None, "Label": None, "Remove": None},
+            {"Day": "Mon", "Start": "7:30 AM", "End": "8:50 AM", "Label": "IT 101"},
+            {"Day": "Tue", "Start": "3:30", "End": "5:00 PM", "Label": "ambiguous"},
+            {"Day": "Wed", "Start": "5:00 PM", "End": "3:00 PM", "Label": "backwards"},
+            {"Day": "Thu", "Start": "", "End": "", "Label": ""},
         ])
         blocks, problems = ui_views._frame_to_blocks(frame)
-        self.assertEqual([(b["day"], b["label"]) for b in blocks], [("Mon", "IT 101")], "removed row is dropped")
-        self.assertEqual(len(problems), 2)
-        self.assertTrue(problems[0].startswith("Row 3:") and "AM or PM" in problems[0])
-        self.assertTrue(problems[1].startswith("Row 4:"))
+        self.assertEqual([(b["day"], b["label"]) for b in blocks], [("Mon", "IT 101")])
+        self.assertEqual(len(problems), 2, "a new empty row is ignored")
+        self.assertTrue(problems[0].startswith("Row 2:") and "AM or PM" in problems[0])
+        self.assertTrue(problems[1].startswith("Row 3:"))
         self.assertEqual(list(ui_views._blocks_frame(schedule_rules.normalize_blocks(SPLIT))["Start"]),
                          ["7:30 AM", "3:30 PM"])
 

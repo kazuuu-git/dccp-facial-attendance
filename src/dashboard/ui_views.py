@@ -821,11 +821,7 @@ def render_audit_view():
 
 # ---------------------------------------------------------------- schedules
 
-SCHEDULE_COLUMNS = ["Day", "Start", "End", "Label", "Remove"]
-# Times are typed as text (e.g. 7:30 AM) because Streamlit's time picker shows
-# 24-hour time on many computers. This pattern only catches obvious typos;
-# schedule_rules.parse_time_input does the real check.
-_TIME_TEXT_PATTERN = r"^\s*\d{1,2}(:?\d{2})?\s*([AaPp]\.?\s*[Mm]?\.?)?\s*$"
+SCHEDULE_COLUMNS = ["Day", "Start", "End", "Label"]
 SCHEDULE_CSV_EXAMPLE = (
     "employee_id,day,start,end,label,valid_from,valid_to\n"
     "DCCP-1001,Mon,07:30,08:50,IT 101 Room 204,2026-08-12,2026-12-20\n"
@@ -837,8 +833,7 @@ SCHEDULE_CSV_EXAMPLE = (
 def _blocks_frame(blocks):
     return pd.DataFrame(
         [{"Day": schedule_rules.WEEKDAYS[b["weekday"]], "Start": schedule_rules.format_12h(b["start"]),
-          "End": schedule_rules.format_12h(b["end"]), "Label": b.get("label") or "", "Remove": False}
-         for b in blocks],
+          "End": schedule_rules.format_12h(b["end"]), "Label": b.get("label") or ""} for b in blocks],
         columns=SCHEDULE_COLUMNS,
     )
 
@@ -849,16 +844,14 @@ def _blank(value):
 
 def _frame_to_blocks(frame):
     """
-    Editor rows -> (blocks, problems). Rows ticked Remove and completely empty
-    rows are skipped. Each other row needs a day and 12-hour start and end
-    times; rows that do not are listed in `problems` (row numbers as shown).
+    Editor rows -> (blocks, problems). Rows with no start, end or label are skipped. Each
+    other row needs a day and 12-hour start and end times; rows that do not
+    are listed in `problems` (row numbers as shown).
     """
     blocks, problems = [], []
     for number, row in enumerate(frame.to_dict("records"), start=1):
-        if row.get("Remove") is True:
-            continue
-        if all(_blank(row.get(col)) for col in ("Day", "Start", "End", "Label")):
-            continue
+        if all(_blank(row.get(col)) for col in ("Start", "End", "Label")):
+            continue  # an empty row (e.g. just added); its day alone does not count
         try:
             if _blank(row.get("Day")):
                 raise ValueError("choose a day.")
@@ -874,34 +867,100 @@ def _frame_to_blocks(frame):
     return blocks, problems
 
 
+# Field name -> frame column, for the row editor's widget keys.
+_ROW_FIELDS = {"day": "Day", "start": "Start", "end": "End", "label": "Label"}
+
+
+def _draft_rows(key):
+    return st.session_state.get(f"{key}_rows", [])
+
+
+def _load_draft(key, frame):
+    """(Re)fills the editor's rows from the saved schedule; ids keep widget keys unique."""
+    for row_id in _draft_rows(key):
+        for field in _ROW_FIELDS:
+            st.session_state.pop(f"{key}_{row_id}_{field}", None)
+    next_id = st.session_state.get(f"{key}_next", 0)
+    ids = []
+    for record in frame.to_dict("records"):
+        for field, col in _ROW_FIELDS.items():
+            st.session_state[f"{key}_{next_id}_{field}"] = record.get(col) or ("Mon" if field == "day" else "")
+        ids.append(next_id)
+        next_id += 1
+    st.session_state[f"{key}_rows"] = ids
+    st.session_state[f"{key}_next"] = next_id
+    st.session_state[f"{key}_source"] = _frame_signature(frame)
+
+
+def _frame_signature(frame):
+    return tuple(tuple(str(r.get(c) or "") for c in SCHEDULE_COLUMNS) for r in frame.to_dict("records"))
+
+
+def _draft_frame(key):
+    return pd.DataFrame(
+        [{col: st.session_state.get(f"{key}_{row_id}_{field}") for field, col in _ROW_FIELDS.items()}
+         for row_id in _draft_rows(key)],
+        columns=SCHEDULE_COLUMNS,
+    )
+
+
+def _delete_row(key, row_id):
+    st.session_state[f"{key}_rows"] = [r for r in _draft_rows(key) if r != row_id]
+    for field in _ROW_FIELDS:
+        st.session_state.pop(f"{key}_{row_id}_{field}", None)
+
+
+def _add_row(key):
+    row_id = st.session_state.get(f"{key}_next", 0)
+    rows = _draft_rows(key)
+    last_day = st.session_state.get(f"{key}_{rows[-1]}_day") if rows else None
+    st.session_state[f"{key}_{row_id}_day"] = last_day or "Mon"
+    for field in ("start", "end", "label"):
+        st.session_state[f"{key}_{row_id}_{field}"] = ""
+    st.session_state[f"{key}_rows"] = rows + [row_id]
+    st.session_state[f"{key}_next"] = row_id + 1
+
+
 def _schedule_editor(frame, key):
-    st.caption(
-        "Type times as 12-hour, e.g. **7:30 AM** or **3:30 PM**. Add a block with the **+** row at the "
-        "bottom. To delete a block, tick **Remove**, then save."
-    )
-    edited = st.data_editor(
-        frame,
-        key=key,
-        num_rows="dynamic",
-        hide_index=True,
-        use_container_width=True,
-        column_config={
-            "Day": st.column_config.SelectboxColumn("Day", options=schedule_rules.WEEKDAYS, required=True),
-            "Start": st.column_config.TextColumn("Start", help="12-hour time, e.g. 7:30 AM",
-                                                 validate=_TIME_TEXT_PATTERN, required=True),
-            "End": st.column_config.TextColumn("End", help="12-hour time, e.g. 3:30 PM",
-                                               validate=_TIME_TEXT_PATTERN, required=True),
-            "Label": st.column_config.TextColumn("Label (subject, room, ...)"),
-            "Remove": st.column_config.CheckboxColumn("Remove", help="Tick to delete this block when you save.",
-                                                      default=False),
-        },
-    )
-    blocks, problems = _frame_to_blocks(edited)
+    """
+    Schedule rows (Day, Start, End, Label) with a trash button on each row and
+    an Add block button. Edits stay in this browser session until saved.
+    Returns (blocks, problems) for the current rows.
+    """
+    if f"{key}_rows" not in st.session_state or st.session_state.get(f"{key}_source") != _frame_signature(frame):
+        _load_draft(key, frame)
+
+    st.caption("Type times as 12-hour, e.g. **7:30 AM** or **3:30 PM**. Changes are kept until you save.")
+    widths = [1.1, 1.2, 1.2, 3, 0.5]
+    head = st.columns(widths)
+    for col, title in zip(head, ["Day", "Start", "End", "Label (subject, room, ...)", ""]):
+        col.markdown(f"**{title}**" if title else "")
+    for row_id in _draft_rows(key):
+        c_day, c_start, c_end, c_label, c_del = st.columns(widths, vertical_alignment="center")
+        c_day.selectbox("Day", schedule_rules.WEEKDAYS, key=f"{key}_{row_id}_day", label_visibility="collapsed")
+        c_start.text_input("Start", key=f"{key}_{row_id}_start", placeholder="7:30 AM",
+                           label_visibility="collapsed")
+        c_end.text_input("End", key=f"{key}_{row_id}_end", placeholder="8:50 AM", label_visibility="collapsed")
+        c_label.text_input("Label", key=f"{key}_{row_id}_label", placeholder="e.g. IT 101, Room 204",
+                           label_visibility="collapsed")
+        c_del.button("", icon=":material/delete:", key=f"{key}_{row_id}_delete", help="Delete this block",
+                     on_click=_delete_row, args=(key, row_id), use_container_width=True)
+    if not _draft_rows(key):
+        st.caption("No blocks. Add one below.")
+
+    col_add, col_discard, _ = st.columns([1, 1, 3])
+    col_add.button("Add block", icon=":material/add:", key=f"{key}_add", on_click=_add_row, args=(key,),
+                   use_container_width=True)
+    draft = _draft_frame(key)
+    changed = _frame_signature(draft) != st.session_state.get(f"{key}_source")
+    if changed:
+        col_discard.button("Discard changes", key=f"{key}_discard", on_click=_load_draft, args=(key, frame),
+                           use_container_width=True)
+        st.caption("You have unsaved changes.")
+
+    blocks, problems = _frame_to_blocks(draft)
     for problem in problems:
         st.warning(problem)
-    removing = int((edited["Remove"] == True).sum()) if "Remove" in edited.columns else 0  # noqa: E712
-    if removing:
-        st.caption(f"{removing} block(s) ticked for removal. They are deleted when you save.")
     return blocks, problems
 
 
