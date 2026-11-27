@@ -1,0 +1,7 @@
+# Dashboard settings shared by everyone who runs this project.
+
+[client]
+# Hide Streamlit's own menu (Rerun, Auto rerun, Clear cache, Print, Record
+# screen, theme picker) and the Deploy button. Light/dark mode follows the
+# Windows setting automatically.
+toolbarMode = "minimal"
