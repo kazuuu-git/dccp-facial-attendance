@@ -83,6 +83,10 @@ def main():
             },
         },
         "Records": {
+            "Analytics": {
+                "func": ui_views.render_analytics_view,
+                "icon": ":material/insights:"
+            },
             "Export Attendance": {
                 "func": ui_views.render_export_view,
                 "icon": ":material/folder_zip:"

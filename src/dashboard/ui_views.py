@@ -1,11 +1,11 @@
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 import cv2
 import numpy as np
 import pandas as pd
 import streamlit as st
 
-from src.dashboard import export_utils
+from src.dashboard import analytics, export_utils
 from src.database.db_manager import (
     ALERT_THRESHOLD,
     ALERT_WINDOW_MINUTES,
@@ -705,6 +705,181 @@ def render_audit_view():
     st.caption(f"Showing {len(rows)} of {len(entries)} entries.")
     st.dataframe(pd.DataFrame(rows, columns=["When", "Who", "Action", "Target", "Details"]),
                  hide_index=True, use_container_width=True)
+
+
+# Analytics charts are static (no scroll-zoom), so scrolling the page over a
+# chart scrolls the page. Hovering still shows tooltips.
+
+def _line_by_category(wide, value_title):
+    import altair as alt
+
+    long = wide.reset_index().melt(id_vars="date", var_name="Category", value_name=value_title)
+    long["date"] = pd.to_datetime(long["date"])
+    return (
+        alt.Chart(long)
+        .mark_line(point=True)
+        .encode(
+            x=alt.X("date:T", title=None),
+            y=alt.Y(f"{value_title}:Q", title=value_title),
+            color=alt.Color("Category:N", legend=alt.Legend(orient="bottom")),
+            tooltip=[alt.Tooltip("date:T"), "Category", alt.Tooltip(f"{value_title}:Q")],
+        )
+        .properties(height=280)
+    )
+
+
+def _bar(df, x, y, x_title=None, y_title=None, x_type="N", color=None, stack_field=None):
+    import altair as alt
+
+    enc = {
+        "x": alt.X(f"{x}:{x_type}", title=x_title, sort=None),
+        "y": alt.Y(f"{y}:Q", title=y_title or y),
+        "tooltip": [x, y] + ([stack_field] if stack_field else []),
+    }
+    if stack_field:
+        enc["color"] = alt.Color(f"{stack_field}:N", legend=alt.Legend(orient="bottom"))
+    mark = alt.Chart(df).mark_bar(color=color) if color else alt.Chart(df).mark_bar()
+    return mark.encode(**enc).properties(height=260)
+
+
+def _heatmap_chart(heat):
+    import altair as alt
+
+    return (
+        alt.Chart(heat)
+        .mark_rect()
+        .encode(
+            x=alt.X("hour:O", title="Hour of arrival"),
+            y=alt.Y("weekday:O", title=None, sort=analytics.WEEKDAYS),
+            color=alt.Color("arrivals:Q", title="Arrivals", scale=alt.Scale(scheme="blues")),
+            tooltip=["weekday", "hour", "arrivals"],
+        )
+        .properties(height=240)
+    )
+
+
+def render_analytics_view():
+    inject_custom_css()
+    _header(
+        "Analytics",
+        "Attendance, punctuality, hours worked and security trends, computed from the attendance log "
+        "(first time-in and last time-out per person per day).",
+    )
+
+    logs = export_utils.fetch_attendance_logs()
+    employees = export_utils.fetch_enrolled_employees()
+    if logs.empty:
+        st.info("No attendance data yet. Analytics appear once employees start scanning in.")
+        return
+
+    today = datetime.now().date()
+    col_range, col_cat = st.columns([2, 1])
+    with col_range:
+        date_range = st.date_input("Date range", value=(today - timedelta(days=29), today), key="analytics_range")
+    with col_cat:
+        category = st.selectbox("Category", [CATEGORY_ALL, *EMPLOYEE_CATEGORIES], key="analytics_category")
+    if isinstance(date_range, (list, tuple)) and len(date_range) == 2:
+        start, end = date_range
+    else:
+        start = end = date_range[0] if isinstance(date_range, (list, tuple)) and date_range else today
+    category_filter = None if category == CATEGORY_ALL else category
+
+    with st.expander("Punctuality settings"):
+        st.caption("An arrival counts as late after the start time plus the grace period.")
+        cols = st.columns(len(EMPLOYEE_CATEGORIES) + 1)
+        start_times = {}
+        for col, cat in zip(cols, EMPLOYEE_CATEGORIES):
+            with col:
+                start_times[cat] = st.time_input(f"{cat} start", value=analytics.DEFAULT_START_TIME,
+                                                 key=f"start_{cat}")
+        with cols[-1]:
+            grace = st.number_input("Grace (minutes)", min_value=0, max_value=120,
+                                    value=analytics.DEFAULT_GRACE_MINUTES, step=5, key="analytics_grace")
+
+    daily = analytics.add_punctuality(analytics.daily_attendance(logs), start_times, int(grace))
+    in_range = analytics.filter_range(daily, start, end, category_filter)
+    today_rows = analytics.filter_range(daily, today, today, category_filter)
+    scoped_logs = logs if category_filter is None else logs[logs["category"] == category_filter]
+    enrolled = employees if category_filter is None or employees.empty else employees[employees["category"] == category_filter]
+    blocked_range = analytics.blocked_per_day(scoped_logs, start, end)
+    kpi = analytics.summary_kpis(today_rows, len(enrolled), int(blocked_range["Blocked attempts"].sum()))
+
+    k1, k2, k3, k4 = st.columns(4)
+    with k1:
+        st.metric("Present today", f"{kpi['present']} of {kpi['enrolled']}", border=True,
+                  help="Employees with a passed time-in today, out of those currently enrolled.")
+    with k2:
+        rate = "—" if kpi["attendance_rate"] is None else f"{kpi['attendance_rate']:.0f}%"
+        st.metric("Attendance rate today", rate, border=True)
+    with k3:
+        st.metric("Late today", kpi["late"], border=True,
+                  help="First time-in after the category's start time plus the grace period.")
+    with k4:
+        st.metric("Blocked attempts (range)", kpi["blocked"], border=True,
+                  help="Liveness checks that did not pass in the selected date range.")
+
+    tab_att, tab_punct, tab_hours, tab_sec, tab_follow = st.tabs(
+        ["Attendance", "Punctuality", "Hours worked", "Security", "Follow-up"]
+    )
+
+    with tab_att:
+        st.subheader("People present per day")
+        trend = analytics.presence_trend(in_range, start, end)
+        if trend.empty or trend.shape[1] == 0:
+            st.caption("No arrivals in the selected range.")
+        else:
+            st.altair_chart(_line_by_category(trend, "People present"), use_container_width=True)
+        st.subheader("Busiest arrival times")
+        heat = analytics.arrival_heatmap(in_range)
+        if heat.empty:
+            st.caption("No arrivals in the selected range.")
+        else:
+            st.altair_chart(_heatmap_chart(heat), use_container_width=True)
+
+    with tab_punct:
+        st.subheader("On time vs late, by category")
+        punct = analytics.punctuality_by_category(in_range)
+        if punct.empty:
+            st.caption("No arrivals in the selected range.")
+        else:
+            stacked = punct[["On time", "Late"]].reset_index().melt(
+                id_vars="category", var_name="Status", value_name="Days")
+            st.altair_chart(_bar(stacked, "category", "Days", x_title=None, stack_field="Status"),
+                            use_container_width=True)
+            st.dataframe(punct, use_container_width=True)
+        st.subheader("Arrival time distribution")
+        hist = analytics.arrival_histogram(in_range).reset_index(names="Hour")
+        if not hist.empty:
+            st.altair_chart(_bar(hist, "Hour", "Arrivals", x_title="Hour of first arrival", color="#2563eb"),
+                            use_container_width=True)
+
+    with tab_hours:
+        st.subheader("Hours worked by category")
+        st.caption("From first time-in to last time-out; days without a time-out are not counted.")
+        hours = analytics.hours_by_category(in_range)
+        if hours.empty:
+            st.caption("No completed days (with a time-out) in the selected range.")
+        else:
+            st.altair_chart(_bar(hours.reset_index(), "category", "Average hours", x_title=None, color="#2563eb"),
+                            use_container_width=True)
+            st.dataframe(hours, use_container_width=True)
+
+    with tab_sec:
+        st.subheader("Blocked attempts per day")
+        blocked_chart = blocked_range.reset_index()
+        blocked_chart["date"] = pd.to_datetime(blocked_chart["date"])
+        st.altair_chart(_bar(blocked_chart, "date", "Blocked attempts", x_type="T", color="#b91c1c"),
+                        use_container_width=True)
+        st.subheader("Most blocked attempts")
+        st.dataframe(analytics.top_blocked(scoped_logs, start, end), hide_index=True, use_container_width=True)
+        st.caption("A blocked attempt means the liveness check did not pass; it is not necessarily a confirmed spoof.")
+
+    with tab_follow:
+        st.subheader("Most late arrivals")
+        st.dataframe(analytics.top_late(in_range), hide_index=True, use_container_width=True)
+        st.subheader("Missing time-outs")
+        st.caption("Past days where someone timed in but never timed out.")
+        st.dataframe(analytics.missing_time_outs(in_range, today), hide_index=True, use_container_width=True)
 
 
 def render_export_view():
