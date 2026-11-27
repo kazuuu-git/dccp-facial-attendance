@@ -15,6 +15,8 @@ Tuning (environment variables):
   DCCP_SPOOF_COOLDOWN     cooldown between repeated spoof log alerts (default 4s)
   DCCP_MAX_READ_FAILURES  consecutive failed camera reads before the scanner stops
                           with exit code 2 (positive integer, default 30)
+  DCCP_CAMERA_INDEX       webcam device index to open (non-negative integer, default 0;
+                          overridden by --camera)
 """
 
 import os
@@ -36,6 +38,7 @@ READY_BANNER = "Ready: Look at camera (Press 'e' to test-enroll)"
 GREY = (200, 200, 200)
 ORANGE = (0, 165, 255)
 
+DEFAULT_CAMERA_INDEX = 0
 DEFAULT_MAX_READ_FAILURES = 30
 READ_RETRY_DELAY_SECONDS = 0.1
 WINDOW_TITLE = "DCCP AI Facial Attendance Scanner"
@@ -52,6 +55,21 @@ class CameraReadError(RuntimeError):
 
 class ScannerConfigError(ValueError):
     """A scanner configuration value is invalid."""
+
+
+def parse_camera_index(raw: Optional[str]) -> int:
+    """Validates DCCP_CAMERA_INDEX / --camera. Unset or blank uses the default (0)."""
+    if raw is None or raw.strip() == "":
+        return DEFAULT_CAMERA_INDEX
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        value = -1
+    if value < 0:
+        raise ScannerConfigError(
+            f"DCCP_CAMERA_INDEX must be a non-negative integer, got {raw!r}."
+        )
+    return value
 
 
 def parse_max_read_failures(raw: Optional[str]) -> int:
@@ -182,7 +200,7 @@ def _print_latency(name: str, samples_s: List[float]) -> None:
 
 
 def run_attendance_scanner(
-    camera_index: int = 0,
+    camera_index: Optional[int] = None,
     lockout_seconds: float = EMPLOYEE_LOCKOUT_SECONDS,
     spoof_cooldown_seconds: float = SPOOF_COOLDOWN_SECONDS,
     process_interval: float = PROCESS_INTERVAL,
@@ -201,6 +219,11 @@ def run_attendance_scanner(
     frames in a row, and ScannerConfigError for invalid configuration.
     """
     # Validate configuration before loading models or touching the camera.
+    if camera_index is None:
+        camera_index = parse_camera_index(os.getenv("DCCP_CAMERA_INDEX"))
+    elif isinstance(camera_index, bool) or not isinstance(camera_index, int) or camera_index < 0:
+        raise ScannerConfigError(f"camera_index must be a non-negative integer, got {camera_index!r}.")
+
     if max_read_failures is None:
         max_read_failures = parse_max_read_failures(os.getenv("DCCP_MAX_READ_FAILURES"))
     elif isinstance(max_read_failures, bool) or not isinstance(max_read_failures, int) or max_read_failures < 1:
@@ -482,9 +505,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         action="store_true",
         help="Show liveness/identity results only; write no attendance, blocked attempts or enrollments.",
     )
+    parser.add_argument(
+        "--camera",
+        type=str,
+        default=None,
+        help="Webcam device index to open (non-negative integer, e.g. 0 or 1). "
+             "Overrides DCCP_CAMERA_INDEX (default 0).",
+    )
     args = parser.parse_args(argv if argv is not None else [])
     try:
-        run_attendance_scanner(diagnostics=args.diagnostics)
+        camera_index = parse_camera_index(args.camera) if args.camera is not None else None
+        run_attendance_scanner(camera_index=camera_index, diagnostics=args.diagnostics)
     except CameraReadError as err:
         print(f"[ERROR] {err}", file=sys.stderr)
         return EXIT_CAMERA_READ_FAILURE
