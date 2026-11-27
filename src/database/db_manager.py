@@ -24,7 +24,7 @@ import os
 import re
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Tuple
 
@@ -52,6 +52,12 @@ TICKET_CANCELLED = "CANCELLED"
 TICKET_TYPE_PROFILE_CHANGE = "PROFILE_CHANGE"
 
 AUDIT_GENESIS_HASH = "0" * 64
+
+# Security alerts: this many blocked attempts for the same person (or UNKNOWN)
+# with no more than ALERT_WINDOW_MINUTES between consecutive attempts.
+ALERT_THRESHOLD = int(os.getenv("DCCP_ALERT_THRESHOLD", "3"))
+ALERT_WINDOW_MINUTES = float(os.getenv("DCCP_ALERT_WINDOW_MINUTES", "10"))
+ALERT_LOOKBACK_DAYS = 7
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _CONTACT_RE = re.compile(r"^[0-9+()\-\s]{7,20}$")
@@ -233,6 +239,19 @@ class AttendanceDatabase:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_logs_employee ON logs(employee_id);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_logs_last_event ON logs(last_event_at);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status);")
+
+            # 5. Acknowledged security alerts (alerts themselves are computed from logs)
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS alert_acks (
+                    alert_key TEXT PRIMARY KEY,
+                    acknowledged_count INTEGER NOT NULL,
+                    acknowledged_at TEXT NOT NULL,
+                    acknowledged_by TEXT NOT NULL,
+                    note TEXT NOT NULL DEFAULT ''
+                );
+                """
+            )
 
     # ------------------------------------------------------------------ audit
 
@@ -610,6 +629,92 @@ class AttendanceDatabase:
             row = self._resolve_ticket(cursor, ticket_id, TICKET_REJECTED, actor, note)
             self._write_audit(cursor, actor, "TICKET_REJECTED", f"ticket #{ticket_id}", {
                 "employee_id": row["employee_id"], "note": (note or "").strip(),
+            })
+
+    # ---------------------------------------------------------------- alerts
+
+    def find_security_alerts(
+        self,
+        threshold: int = ALERT_THRESHOLD,
+        window_minutes: float = ALERT_WINDOW_MINUTES,
+        lookback_days: int = ALERT_LOOKBACK_DAYS,
+    ) -> List[dict]:
+        """
+        Finds bursts of blocked attempts that may indicate a spoofing attempt.
+
+        A burst is a run of blocked attempts for the same employee ID (or UNKNOWN)
+        where each attempt is at most `window_minutes` after the previous one. A
+        burst with at least `threshold` attempts is an alert. Each alert has a
+        stable key (person + first attempt time). An acknowledged alert re-opens
+        if more attempts join the burst afterwards. Newest alerts first.
+        """
+        since = (datetime.now() - timedelta(days=lookback_days)).strftime("%Y-%m-%d %H:%M:%S")
+        conn = self._get_connection()
+        try:
+            rows = conn.execute(
+                """
+                SELECT l.employee_id, l.last_event_at, e.full_name
+                FROM logs l LEFT JOIN employees e ON e.employee_id = l.employee_id
+                WHERE l.spoof_status LIKE 'Failed%' AND l.last_event_at >= ?
+                ORDER BY l.employee_id, l.last_event_at;
+                """,
+                (since,),
+            ).fetchall()
+            acks = {r["alert_key"]: dict(r) for r in conn.execute("SELECT * FROM alert_acks;").fetchall()}
+        finally:
+            conn.close()
+
+        window = timedelta(minutes=window_minutes)
+        bursts: List[dict] = []
+        current: Optional[dict] = None
+        for row in rows:
+            at = datetime.strptime(row["last_event_at"], "%Y-%m-%d %H:%M:%S")
+            if current and current["employee_id"] == row["employee_id"] and at - current["_last"] <= window:
+                current["count"] += 1
+                current["_last"] = at
+                current["last_at"] = row["last_event_at"]
+                continue
+            current = {
+                "employee_id": row["employee_id"],
+                "full_name": row["full_name"],
+                "first_at": row["last_event_at"],
+                "last_at": row["last_event_at"],
+                "count": 1,
+                "_last": at,
+            }
+            bursts.append(current)
+
+        alerts = []
+        for burst in bursts:
+            if burst["count"] < threshold:
+                continue
+            burst.pop("_last")
+            burst["key"] = f"{burst['employee_id']}|{burst['first_at']}"
+            ack = acks.get(burst["key"])
+            burst["acknowledged"] = bool(ack and ack["acknowledged_count"] >= burst["count"])
+            burst["acknowledged_by"] = ack["acknowledged_by"] if ack else None
+            alerts.append(burst)
+        alerts.sort(key=lambda a: a["last_at"], reverse=True)
+        return alerts
+
+    def acknowledge_alert(self, alert_key: str, count: int, actor: str = SYSTEM_ACTOR, note: str = "") -> None:
+        """Marks an alert (up to `count` attempts) as reviewed; recorded in the audit log."""
+        employee_id, _, first_at = alert_key.partition("|")
+        with self._write_transaction() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO alert_acks (alert_key, acknowledged_count, acknowledged_at, acknowledged_by, note)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(alert_key) DO UPDATE SET
+                    acknowledged_count = excluded.acknowledged_count,
+                    acknowledged_at = excluded.acknowledged_at,
+                    acknowledged_by = excluded.acknowledged_by,
+                    note = excluded.note;
+                """,
+                (alert_key, int(count), _now_str(), actor, (note or "").strip()),
+            )
+            self._write_audit(cursor, actor, "ALERT_ACKNOWLEDGED", employee_id, {
+                "blocked_attempts": int(count), "first_attempt": first_at, "note": (note or "").strip(),
             })
 
     # ------------------------------------------------------------- attendance

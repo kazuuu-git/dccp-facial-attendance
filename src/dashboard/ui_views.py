@@ -7,6 +7,8 @@ import streamlit as st
 
 from src.dashboard import export_utils
 from src.database.db_manager import (
+    ALERT_THRESHOLD,
+    ALERT_WINDOW_MINUTES,
     EMPLOYEE_CATEGORIES,
     TICKET_APPROVED,
     TICKET_CANCELLED,
@@ -47,6 +49,7 @@ AUDIT_ACTION_LABELS = {
     "LOGS_CLEARED": "Attendance logs cleared",
     "EMPLOYEES_CLEARED": "All employees cleared",
     "DATABASE_RESET": "Database reset",
+    "ALERT_ACKNOWLEDGED": "Security alert acknowledged",
 }
 
 
@@ -181,8 +184,41 @@ def _sample_preview_logs():
     })
 
 
+def _render_security_alerts():
+    """Open security alerts (repeated blocked attempts), each with an Acknowledge button."""
+    db = AttendanceDatabase()
+    open_alerts = [a for a in db.find_security_alerts() if not a["acknowledged"]]
+    if not open_alerts:
+        return
+    st.error(
+        f"⚠️ {len(open_alerts)} security alert(s): repeated blocked attempts. Check who was at the "
+        "scanner, then acknowledge the alert."
+    )
+    for alert in open_alerts:
+        who = alert["employee_id"]
+        if alert.get("full_name"):
+            who = f"{who} — {alert['full_name']}"
+        with st.container(border=True):
+            col_text, col_btn = st.columns([4, 1])
+            with col_text:
+                st.markdown(
+                    f"**{alert['count']} blocked attempts** · {md_escape(who)}  \n"
+                    f"{md_escape(alert['first_at'])} → {md_escape(alert['last_at'])}"
+                )
+                st.caption(
+                    f"Rule: {ALERT_THRESHOLD} or more blocked attempts, each within "
+                    f"{ALERT_WINDOW_MINUTES:g} minutes of the previous one. A blocked attempt is not "
+                    "necessarily a confirmed spoof (e.g. poor lighting)."
+                )
+            with col_btn:
+                if st.button("Acknowledge", key=f"ack_{alert['key']}", use_container_width=True):
+                    db.acknowledge_alert(alert["key"], alert["count"], actor=DASHBOARD_ACTOR)
+                    st.rerun()
+
+
 def _render_live_logs(status_choice, category_choice, search):
-    """Metrics and attendance table; re-run every AUTO_REFRESH_SECONDS."""
+    """Security alerts, metrics and attendance table; re-run every AUTO_REFRESH_SECONDS."""
+    _render_security_alerts()
     df = export_utils.fetch_attendance_logs()
 
     # Empty log: show a display-only sample table, but never derive counts from it.

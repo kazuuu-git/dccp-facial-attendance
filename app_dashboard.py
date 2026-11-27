@@ -98,8 +98,12 @@ def main():
     if st.session_state.get("current_view") not in menu_options:
         st.session_state.current_view = "Live Attendance Logs"
 
-    # Pending ticket count shown next to the Tickets button.
-    pending_tickets = len(AttendanceDatabase().list_tickets(status="PENDING"))
+    # Pending tickets and open security alerts are counted next to their pages.
+    db = AttendanceDatabase()
+    pending_tickets = len(db.list_tickets(status="PENDING"))
+    open_alerts = sum(not a["acknowledged"] for a in db.find_security_alerts())
+    badges = {"Tickets": f" ({pending_tickets})" if pending_tickets else "",
+              "Live Attendance Logs": f" (⚠ {open_alerts})" if open_alerts else ""}
 
     # 2. Apply the 'icon' parameter directly to the buttons
     for group_name, group in menu_groups.items():
@@ -111,7 +115,7 @@ def main():
         for view_name, config in group.items():
             is_active = (st.session_state.current_view == view_name)
             button_type = "primary" if is_active else "secondary"
-            label = f"{view_name} ({pending_tickets})" if view_name == "Tickets" and pending_tickets else view_name
+            label = view_name + badges.get(view_name, "")
 
             if st.sidebar.button(label, icon=config["icon"], type=button_type, use_container_width=True,
                                  key=f"nav_{view_name}"):

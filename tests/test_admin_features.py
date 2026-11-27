@@ -17,6 +17,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -319,6 +320,57 @@ class TestTicketsPage(PageTestCase):
         self.assertEqual(len(pending), 1)
         self.assertEqual(pending[0]["requested_changes"], {"category": NON_TEACHING})
         self.assertIn("on behalf of SYN-1", pending[0]["submitted_by"])
+
+
+class TestSecurityAlerts(PageTestCase):
+    def blocked(self, emp_id, minutes_ago):
+        at = (datetime.now() - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%d %H:%M:%S")
+        self.raw(
+            "INSERT INTO logs (employee_id, date, time_in, time_out, spoof_status, last_event_at) "
+            "VALUES (?, ?, '--', '--', 'Failed (Spoof Detected, Score: 0.10)', ?)",
+            (emp_id, at[:10], at),
+        )
+
+    def test_burst_of_blocked_attempts_raises_one_alert(self):
+        self.enroll("SYN-1", "Alpha")
+        for m in (30, 26, 22, 18):  # 4 attempts, 4 minutes apart
+            self.blocked("SYN-1", m)
+        alerts = self.db.find_security_alerts(threshold=3, window_minutes=10)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual((alerts[0]["employee_id"], alerts[0]["count"], alerts[0]["full_name"]), ("SYN-1", 4, "Alpha"))
+        self.assertFalse(alerts[0]["acknowledged"])
+
+    def test_spread_out_or_mixed_people_do_not_alert(self):
+        for m in (300, 200, 100):  # far apart
+            self.blocked("SYN-1", m)
+        self.blocked("SYN-2", 5)
+        self.blocked("UNKNOWN", 4)
+        self.blocked("SYN-3", 3)  # three people, one attempt each
+        self.assertEqual(self.db.find_security_alerts(threshold=3, window_minutes=10), [])
+
+    def test_unknown_faces_can_alert(self):
+        for m in (9, 6, 3):
+            self.blocked("UNKNOWN", m)
+        self.assertEqual(self.db.find_security_alerts(threshold=3, window_minutes=10)[0]["employee_id"], "UNKNOWN")
+
+    def test_acknowledge_is_audited_and_reopens_on_new_attempts(self):
+        for m in (9, 6, 3):
+            self.blocked("UNKNOWN", m)
+        alert = self.db.find_security_alerts(threshold=3, window_minutes=10)[0]
+        self.db.acknowledge_alert(alert["key"], alert["count"], actor="Admin (dashboard)")
+        self.assertTrue(self.db.find_security_alerts(threshold=3, window_minutes=10)[0]["acknowledged"])
+        self.assertEqual(self.db.list_audit_log()[0]["action"], "ALERT_ACKNOWLEDGED")
+        self.blocked("UNKNOWN", 1)  # the same burst continues
+        reopened = self.db.find_security_alerts(threshold=3, window_minutes=10)[0]
+        self.assertEqual((reopened["count"], reopened["acknowledged"]), (4, False))
+        self.assertEqual(reopened["key"], alert["key"])
+
+    def test_logs_page_shows_alert_and_acknowledge_button_works(self):
+        for m in (9, 6, 3):
+            self.blocked("UNKNOWN", m)
+        st = self.render(ui_views.render_logs_view, text=None, button=True)
+        self.assertIn("security alert", st.error.call_args_list[0].args[0])
+        self.assertTrue(all(a["acknowledged"] for a in self.db.find_security_alerts()))
 
 
 class TestTicketTextIsEscaped(PageTestCase):
