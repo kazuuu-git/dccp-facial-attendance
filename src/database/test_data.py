@@ -7,8 +7,10 @@ removed without touching real records:
   with random face embeddings that cannot match a real face;
 - own schedules for two faculty members (one is a split MLS timetable with a
   Saturday class); the others follow their category template;
-- about 30 days of attendance generated from those schedules, with a mix of
-  on-time, late, early departure, missing time-out and absent;
+- about 30 days of attendance generated from those schedules. Every employee
+  has on-time days, late arrivals, early departures, forgotten time-outs,
+  part-day and whole-day absences (DAY_PATTERN), and TEST-F03 attends a
+  Sunday make-up class (attended without a schedule);
 - blocked attempts, including a recent burst that raises a security alert;
 - example ticket requests.
 
@@ -53,8 +55,22 @@ IT_SCHEDULE = [
     ("Thu", "13:00", "16:00", "IT 101L (Lab 2)"),
 ]
 
+# Outcome of each scheduled day, in a repeating pattern of 10 scheduled days,
+# so every result appears at least twice per employee in 30 days.
+ON_TIME, LATE, LEFT_EARLY, FORGOT_TIME_OUT, PART_ABSENT, ABSENT_DAY = (
+    "on_time", "late", "left_early", "forgot_time_out", "part_absent", "absent")
+DAY_PATTERN = [ON_TIME, LATE, ON_TIME, LEFT_EARLY, ON_TIME, FORGOT_TIME_OUT, ON_TIME, PART_ABSENT, ON_TIME,
+               ABSENT_DAY]
+
+# Employees whose chance of late arrival is at least this are habitual
+# late-comers: also late on some ordinary days. Everyone else is on time on
+# ordinary days, so their problem days stand out.
+HABITUAL_LATE = 0.30
+
 # employee_id, name, category, own schedule (None = category template),
-# behaviour: chance of late arrival, absence, early departure, forgotten time-out.
+# behaviour: chance of late arrival (used for habitual late-comers), plus
+# chances of absence, early departure and forgotten time-out (kept for
+# reference; those days now come from DAY_PATTERN).
 TEST_EMPLOYEES = [
     ("TEST-F01", "Test Faculty One (MLS)", FACULTY, MLS_SCHEDULE, (0.10, 0.05, 0.05, 0.05)),
     ("TEST-F02", "Test Faculty Two (IT)", FACULTY, IT_SCHEDULE, (0.30, 0.08, 0.10, 0.10)),
@@ -144,35 +160,49 @@ def load_test_data(
             "SELECT owner_type, owner_id, weekday, start, end, label, valid_from, valid_to FROM schedule_blocks;"
         ).fetchall()]
 
-        # 3. Attendance generated from each schedule.
+        # 3. Attendance generated from each schedule. Every employee cycles
+        #    through DAY_PATTERN over their scheduled days (offset per person),
+        #    so each result appears for everyone; ordinary days are on time,
+        #    except habitual late-comers are sometimes late.
+        scheduled_days = {e[0]: i * 3 for i, e in enumerate(TEST_EMPLOYEES)}
         day = first_day
         while day <= now.date():
-            for emp_id, _, category, _, (p_late, p_absent, p_early, p_forgot) in TEST_EMPLOYEES:
-                for block in _blocks(rows, emp_id, category, day):
+            for emp_id, _, category, _, (p_late, _, _, _) in TEST_EMPLOYEES:
+                blocks = _blocks(rows, emp_id, category, day)
+                if not blocks:
+                    continue
+                outcome = DAY_PATTERN[scheduled_days[emp_id] % len(DAY_PATTERN)]
+                scheduled_days[emp_id] += 1
+                if outcome == ABSENT_DAY or (outcome == PART_ABSENT and len(blocks) == 1):
+                    continue
+                for n, block in enumerate(blocks):
                     start, end = schedule_rules.block_window(block, day)
-                    if rng.random() < p_absent:
+                    first, last_block = n == 0, n == len(blocks) - 1
+                    if outcome == PART_ABSENT and first:
                         continue
-                    if rng.random() < p_late:
-                        t_in = start + timedelta(minutes=rng.randint(17, 45))
-                    else:
-                        t_in = start - timedelta(minutes=rng.randint(0, 20))
+                    late = (outcome == LATE and first) or (outcome == ON_TIME and p_late >= HABITUAL_LATE and rng.random() < p_late)
+                    t_in = start + timedelta(minutes=rng.randint(17, 40)) if late \
+                        else start - timedelta(minutes=rng.randint(3, 20))
                     if t_in > now:
                         continue  # not arrived yet
                     t_in += timedelta(seconds=rng.randint(0, 59))
                     t_out = None
-                    if rng.random() >= p_forgot:
-                        if rng.random() < p_early:
-                            t_out = end - timedelta(minutes=rng.randint(20, 50))
+                    if not (outcome == FORGOT_TIME_OUT and first):
+                        if outcome == LEFT_EARLY and last_block:
+                            t_out = end - timedelta(minutes=rng.randint(25, 45))
                         else:
                             t_out = end + timedelta(minutes=rng.randint(0, 10))
                         t_out += timedelta(seconds=rng.randint(0, 59))
                         if t_out > now or t_out <= t_in:
                             t_out = None
-                    last = t_out or t_in
-                    logs.append((emp_id, day.isoformat(), t_in.strftime(LOG_TIME),
-                                 t_out.strftime(LOG_TIME) if t_out else "--", "Passed",
-                                 round(rng.uniform(0.86, 0.99), 2), round(rng.uniform(0.62, 0.92), 2),
-                                 last.strftime("%Y-%m-%d %H:%M:%S"), _utc(t_in)))
+                    logs.append(_passed(emp_id, day, t_in, t_out, rng))
+
+            # A Sunday make-up class: attended without a schedule.
+            if day.weekday() == 6:
+                t_in = datetime.combine(day, datetime.min.time()).replace(hour=9, minute=2)
+                t_out = t_in + timedelta(hours=2, minutes=5)
+                if t_out <= now:
+                    logs.append(_passed("TEST-F03", day, t_in, t_out, rng))
             # A few scattered blocked attempts.
             if rng.random() < 0.25:
                 who = rng.choice(TEST_EMPLOYEES)[0]
@@ -203,6 +233,13 @@ def load_test_data(
     counts["tickets"] = len(db.create_example_tickets(
         actor=actor, employee_ids=[e[0] for e in TEST_EMPLOYEES]))
     return counts
+
+
+def _passed(employee_id: str, day: date, t_in: datetime, t_out: Optional[datetime], rng: random.Random) -> tuple:
+    last = t_out or t_in
+    return (employee_id, day.isoformat(), t_in.strftime(LOG_TIME), t_out.strftime(LOG_TIME) if t_out else "--",
+            "Passed", round(rng.uniform(0.86, 0.99), 2), round(rng.uniform(0.62, 0.92), 2),
+            last.strftime("%Y-%m-%d %H:%M:%S"), _utc(t_in))
 
 
 def _blocked(employee_id: str, at: datetime, rng: random.Random) -> tuple:

@@ -84,6 +84,36 @@ class TestLoadAndClear(TestDataCase):
         alerts = self.db.find_security_alerts()
         self.assertTrue(any(a["employee_id"] == "TEST-N02" for a in alerts), "recent burst raises an alert")
 
+    def test_every_employee_has_every_result(self):
+        self.load()
+        with mock.patch.dict(os.environ, {"DCCP_DB_PATH": str(self.path)}):
+            logs = export_utils.fetch_attendance_logs()
+            employees = export_utils.fetch_enrolled_employees()
+        sessions = analytics.sessions_from_logs(logs)
+        rows = self.db.list_schedule_rows()
+        start = NOW.date() - timedelta(days=29)
+        for emp in employees[employees["employee_id"].str.startswith("TEST-")].to_dict("records"):
+            one = employees[employees["employee_id"] == emp["employee_id"]]
+            comp = analytics.schedule_compliance(sessions, one, rows, start, NOW.date(), now=NOW)
+            results = comp["result"]
+            with self.subTest(emp["employee_id"]):
+                for flag in ("Late", "Undertime", "Missing time-out"):
+                    self.assertGreaterEqual(int(results.str.contains(flag).sum()), 2, flag)
+                self.assertGreaterEqual(int((results == "Absent").sum()), 2)
+                if emp["employee_id"] not in ("TEST-F02", "TEST-N02"):  # the habitual late-comers
+                    self.assertGreater(int((results == "On time").sum()), int((results != "On time").sum()),
+                                       "mostly on time, so problems stand out")
+                days = analytics.dtr_day_statuses(sessions, comp, emp, rows, NOW.year, NOW.month, NOW.date())
+                statuses = set(days["status"])
+                for status in (analytics.DAY_ON_TIME, analytics.DAY_ISSUE, analytics.DAY_NO_TIME_OUT):
+                    self.assertIn(status, statuses)
+                self.assertTrue(statuses & {analytics.DAY_ABSENT, analytics.DAY_PART_ABSENT})
+                if emp["employee_id"] in ("TEST-N01", "TEST-N02", "TEST-I01", "TEST-F03"):  # 2 blocks every day
+                    self.assertIn(analytics.DAY_PART_ABSENT, statuses)
+                    self.assertIn(analytics.DAY_ABSENT, statuses)
+                if emp["employee_id"] == "TEST-F03":
+                    self.assertIn(analytics.DAY_UNSCHEDULED, statuses, "Sunday make-up class")
+
     def test_random_embeddings_do_not_resemble_each_other(self):
         self.load()
         conn = self.db._get_connection()
