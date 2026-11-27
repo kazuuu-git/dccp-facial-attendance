@@ -321,6 +321,22 @@ class TestTicketsPage(PageTestCase):
         self.assertIn("on behalf of SYN-1", pending[0]["submitted_by"])
 
 
+class TestTicketTextIsEscaped(PageTestCase):
+    def test_names_and_reasons_cannot_inject_formatting_or_links(self):
+        self.enroll("SYN-1", "Evil **Bold** [click](http://example.invalid)")
+        self.db.create_ticket("SYN-1", {"category": IT_ADMIN}, reason="see [here](http://example.invalid)")
+        st = self.render(ui_views.render_tickets_view, text=None)
+        header = st.markdown.call_args_list[-1].args[0]
+        self.assertNotIn("**Bold**", header)
+        self.assertNotIn("](http", header)
+        self.assertIn(r"\*\*Bold\*\*", header)
+        reason = [c.args[0] for c in st.caption.call_args_list if c.args[0].startswith("Reason:")][0]
+        self.assertNotIn("](http", reason)
+
+    def test_md_escape(self):
+        self.assertEqual(ui_views.md_escape("a*b_[c](d)"), r"a\*b\_\[c\]\(d\)")
+
+
 class TestAuditPage(PageTestCase):
     def test_audit_page_lists_entries_and_verifies(self):
         self.enroll()

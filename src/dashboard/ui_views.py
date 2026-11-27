@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 import cv2
 import numpy as np
@@ -78,6 +79,14 @@ def _header(title, subtitle):
             <p>{subtitle}</p>
         </div>
     """, unsafe_allow_html=True)
+
+
+_MARKDOWN_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~$:])")
+
+
+def md_escape(text):
+    """Escapes Markdown so user-supplied text is displayed literally."""
+    return _MARKDOWN_SPECIAL.sub(r"\\\1", str(text))
 
 
 def _show_flash(key):
@@ -486,14 +495,17 @@ def render_tickets_view():
         tid = ticket["id"]
         current = db.get_employee(ticket["employee_id"])
         with st.container(border=True):
+            # Names, IDs and reasons can come from employees (future portal), so they
+            # are escaped: formatting characters or links in them are shown as text.
             st.markdown(
-                f"**Ticket #{tid}** · {ticket['employee_id']} — {ticket.get('employee_name') or 'Unknown'}  \n"
-                f"Submitted {ticket['created_at']} by {ticket['submitted_by']}"
+                f"**Ticket #{tid}** · {md_escape(ticket['employee_id'])} — "
+                f"{md_escape(ticket.get('employee_name') or 'Unknown')}  \n"
+                f"Submitted {md_escape(ticket['created_at'])} by {md_escape(ticket['submitted_by'])}"
             )
             st.dataframe(_changes_table(ticket["requested_changes"], current), hide_index=True,
                          use_container_width=True)
             if ticket["reason"]:
-                st.caption(f"Reason: {ticket['reason']}")
+                st.caption(f"Reason: {md_escape(ticket['reason'])}")
             note = st.text_input("Decision note (optional)", key=f"ticket_note_{tid}")
             col_ok, col_no = st.columns(2)
             with col_ok:
