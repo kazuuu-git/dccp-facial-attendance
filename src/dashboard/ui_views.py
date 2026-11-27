@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from src.dashboard import analytics, export_utils
+from src.dashboard.dtr_calendar import month_calendar_html
 from src.dashboard.schedule_calendar import week_calendar_html
 from src.database.db_manager import (
     ALERT_THRESHOLD,
@@ -962,6 +963,23 @@ def render_dtr_view():
     st.markdown(f"**{md_escape(emp['full_name'])}** ({md_escape(emp_id)}) · {md_escape(emp['category'])} · "
                 f"{month_name} {year} · schedule: {md_escape(source_text)}")
     total_minutes = float(compliance["minutes_late"].sum() + compliance["minutes_undertime"].sum()) if not compliance.empty else 0.0
+    days = analytics.dtr_day_statuses(sessions, compliance, emp.to_dict(), db.list_schedule_rows(),
+                                      year, month, today)
+    counts = analytics.dtr_status_counts(days)
+    absent_days = counts.get(analytics.DAY_ABSENT, 0) + counts.get(analytics.DAY_PART_ABSENT, 0)
+    summary = [f"{counts.get(analytics.DAY_ON_TIME, 0)} on time",
+               f"{counts.get(analytics.DAY_ISSUE, 0)} late or left early",
+               f"{absent_days} absent",
+               f"{counts.get(analytics.DAY_NO_TIME_OUT, 0)} forgot to time out"]
+    if counts.get(analytics.DAY_UNSCHEDULED):
+        summary.append(f"{counts[analytics.DAY_UNSCHEDULED]} attended without a schedule")
+    st.subheader("Month at a glance")
+    st.markdown(" · ".join(f"**{part}**" for part in summary))
+    st.html(month_calendar_html(days, year, month, today=today))
+    st.caption("Colours compare each day's scans with that day's schedule (own schedule, or the category "
+               "template). Hover over a day for each class or work block and the in/out times.")
+
+    st.subheader("Daily Time Record (CSC Form 48)")
     st.caption(f"Total undertime this month: {int(total_minutes // 60)} h {int(round(total_minutes % 60))} min. "
                "AM = sessions starting before 12:00 noon; PM = from 12:00 noon. Times are 12-hour.")
     st.dataframe(dtr, hide_index=True, use_container_width=True)

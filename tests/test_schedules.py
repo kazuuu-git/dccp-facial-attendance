@@ -207,6 +207,65 @@ class TestCompliance(unittest.TestCase):
         self.assertEqual(dtr[dtr["Day"] == 24].iloc[0]["AM Arrival"], "")
 
 
+
+class TestDtrCalendar(unittest.TestCase):
+    """F1 has classes only on Mondays (7:30-8:50, 3:30-5:00); enrolled Nov 10."""
+
+    def statuses(self, scans):
+        logs = pd.DataFrame([dict(employee_id="F1", full_name="Faculty One", category="Faculty Member",
+                                  date=d, time_in=i, time_out=o, spoof_status="Passed") for d, i, o in scans])
+        employees = EMPLOYEES.assign(created_at="2026-11-10 08:00:00")
+        today = date(2026, 11, 27)
+        sessions = analytics.sessions_from_logs(logs)
+        comp = analytics.schedule_compliance(sessions, employees, ROWS, date(2026, 11, 1), today,
+                                             now=datetime(2026, 11, 27, 23, 0))
+        days = analytics.dtr_day_statuses(sessions, comp, employees.iloc[0].to_dict(), ROWS, 2026, 11, today)
+        return days, {r["date"].day: r for r in days.to_dict("records")}
+
+    def test_day_colours_follow_the_schedule(self):
+        days, by_day = self.statuses([
+            ("2026-11-16", "07:48:00 AM", "08:55:00 AM"), ("2026-11-16", "03:25:00 PM", "05:01:00 PM"),  # late
+            ("2026-11-23", "03:25:00 PM", "05:01:00 PM"),                                                # part absent
+            ("2026-11-24", "09:00:00 AM", "10:00:00 AM"),                                                # Tue, extra
+        ])
+        self.assertEqual(len(days), 30)
+        self.assertEqual(by_day[2]["status"], analytics.DAY_NOT_ENROLLED)
+        self.assertEqual(by_day[16]["status"], analytics.DAY_ISSUE)
+        self.assertEqual(by_day[23]["status"], analytics.DAY_PART_ABSENT)
+        self.assertEqual(by_day[24]["status"], analytics.DAY_UNSCHEDULED)
+        self.assertEqual(by_day[22]["status"], analytics.DAY_NO_SCHEDULE, "Sunday: no classes, never absent")
+        self.assertEqual(by_day[30]["status"], analytics.DAY_SCHEDULED, "future Monday")
+        self.assertEqual(by_day[16]["times"], ["7:48 AM – 8:55 AM", "3:25 PM – 5:01 PM"])
+        self.assertTrue(any("7:30 AM – 8:50 AM" in d and "18 min late" in d for d in by_day[16]["details"]))
+        counts = analytics.dtr_status_counts(days)
+        self.assertEqual(counts[analytics.DAY_ISSUE], 1)
+
+    def test_absent_on_time_and_no_time_out(self):
+        _, by_day = self.statuses([
+            ("2026-11-16", "07:25:00 AM", "08:55:00 AM"), ("2026-11-16", "03:25:00 PM", "05:01:00 PM"),
+            ("2026-11-23", "07:25:00 AM", "--"), ("2026-11-23", "03:25:00 PM", "05:01:00 PM"),
+        ])
+        self.assertEqual(by_day[16]["status"], analytics.DAY_ON_TIME)
+        self.assertEqual(by_day[23]["status"], analytics.DAY_NO_TIME_OUT)
+        self.assertEqual(by_day[23]["times"][0], "7:25 AM – no out")
+        _, none = self.statuses([])
+        self.assertEqual(none[16]["status"], analytics.DAY_ABSENT)
+
+    def test_month_calendar_html(self):
+        from src.dashboard.dtr_calendar import month_calendar_html
+        days, _ = self.statuses([("2026-11-16", "07:48:00 AM", "08:55:00 AM")])
+        page = month_calendar_html(days, 2026, 11, today=date(2026, 11, 27))
+        self.assertEqual(page.count('class="dccp-mc-head"'), 7)
+        self.assertEqual(page.count('class="dccp-mc-num"'), 30, "one box per day")
+        self.assertIn(">27<span class=\"dccp-mc-tag\">Today</span>", page)
+        self.assertIn("dccp-mc-day absent", page)       # Nov 23, no scans
+        self.assertIn("Late or left early", page)        # legend
+        self.assertIn("7:48 AM – 8:55 AM", page)
+        # Nov 1 2026 is a Sunday, so the grid starts without blank boxes.
+        first_box = page.split('class="dccp-mc-head">Sat</div>')[1]
+        self.assertTrue(first_box.startswith('<div class="dccp-mc-day none'))
+
+
 def fake_st():
     st = mock.MagicMock()
     st.columns.side_effect = lambda spec, **kw: [mock.MagicMock() for _ in range(spec if isinstance(spec, int) else len(spec))]
@@ -238,6 +297,7 @@ class TestPages(DbCase):
         st = fake_st()
         self.render(ui_views.render_dtr_view, st)
         st.dataframe.assert_called()
+        self.assertIn("dccp-mc-day", st.html.call_args.args[0], "month calendar shown")
         self.assertTrue(st.download_button.call_args.kwargs["file_name"].startswith("DTR_F1_"))
 
     def test_save_refused_while_a_row_is_invalid(self):

@@ -491,3 +491,95 @@ def employee_scorecard(compliance: pd.DataFrame, daily: pd.DataFrame) -> pd.Data
     return (out[SCORECARD_COLUMNS]
             .sort_values(["On-time %", "Attendance %", "Employee ID"], na_position="last")
             .reset_index(drop=True))
+
+
+# ------------------------------------------------------ DTR month calendar
+
+DAY_ON_TIME = "On time"
+DAY_ISSUE = "Late / left early"
+DAY_NO_TIME_OUT = "No time-out"
+DAY_ABSENT = "Absent"
+DAY_PART_ABSENT = "Partly absent"
+DAY_UNSCHEDULED = "Attended, not scheduled"
+DAY_SCHEDULED = "Scheduled"      # today/future blocks not finished yet
+DAY_NO_SCHEDULE = "No schedule"
+DAY_NOT_ENROLLED = "Not enrolled yet"
+DAY_STATUS_COLUMNS = ["date", "status", "times", "details"]
+
+
+def _t12(ts) -> str:
+    return f"{ts.hour % 12 or 12}:{ts.minute:02d} {'AM' if ts.hour < 12 else 'PM'}"
+
+
+def _span12(start, end) -> str:
+    return f"{schedule_rules.format_12h(start)} – {schedule_rules.format_12h(end)}"
+
+
+def dtr_day_statuses(sessions: pd.DataFrame, compliance: pd.DataFrame, employee: dict,
+                     schedule_rows: list, year: int, month: int, today: date) -> pd.DataFrame:
+    """
+    One row per day of the month for the DTR calendar: a status from that day's
+    scheduled blocks (the same results as schedule_compliance), the day's
+    in/out times, and detail lines for hovering. Status order of importance:
+    absent (all blocks) > partly absent > late / left early > no time-out > on time.
+    """
+    first = date(year, month, 1)
+    last = date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1)
+    emp_id = employee["employee_id"]
+    emp_sessions = sessions[sessions["employee_id"] == emp_id] if not sessions.empty else sessions
+    emp_comp = compliance[compliance["employee_id"] == emp_id] if not compliance.empty else compliance
+    enrolled = pd.to_datetime(employee.get("created_at"), errors="coerce")
+    enrolled_on = enrolled.date() if pd.notna(enrolled) else None
+
+    rows = []
+    day = first
+    while day <= last:
+        todays = emp_sessions[emp_sessions["date"] == day] if not emp_sessions.empty else emp_sessions
+        times = [f"{_t12(s['in_dt'])} – {_t12(s['out_dt']) if pd.notna(s['out_dt']) else 'no out'}"
+                 for _, s in todays.sort_values("in_dt").iterrows()] if not todays.empty else []
+        comp = emp_comp[emp_comp["date"] == day] if not emp_comp.empty else emp_comp
+        _, blocks = schedule_rules.effective_blocks(schedule_rows, emp_id, employee.get("category"), day)
+        details = []
+        for r in comp.to_dict("records") if not comp.empty else []:
+            extra = []
+            if r["minutes_late"]:
+                extra.append(f"{r['minutes_late']:.0f} min late")
+            if r["minutes_undertime"]:
+                extra.append(f"left {r['minutes_undertime']:.0f} min early")
+            label = f"{r['block']} " if r["block"] else ""
+            details.append(f"{label}({_span12(*r['scheduled'].split('-'))}): {r['result']}" + (f", {', '.join(extra)}" if extra else ""))
+
+        if enrolled_on and day < enrolled_on:
+            status = DAY_NOT_ENROLLED
+        elif not comp.empty:
+            res = comp["result"].astype(str)
+            if (res == RESULT_ABSENT).all():
+                status = DAY_ABSENT
+            elif (res == RESULT_ABSENT).any():
+                status = DAY_PART_ABSENT
+            elif res.str.contains("Late|Undertime").any():
+                status = DAY_ISSUE
+            elif res.str.contains("Missing time-out").any():
+                status = DAY_NO_TIME_OUT
+            else:
+                status = DAY_ON_TIME
+            pending = len(blocks) - len(comp)
+            if pending > 0:
+                details.append(f"{pending} more block(s) later today")
+        elif blocks:
+            status = DAY_SCHEDULED
+            details = [f"{b.get('label') or 'Block'} ({_span12(b['start'], b['end'])})" for b in blocks]
+        elif times:
+            status = DAY_UNSCHEDULED
+        else:
+            status = DAY_NO_SCHEDULE
+        rows.append({"date": day, "status": status, "times": times, "details": details})
+        day += timedelta(days=1)
+    return pd.DataFrame(rows, columns=DAY_STATUS_COLUMNS)
+
+
+def dtr_status_counts(days: pd.DataFrame) -> Dict[str, int]:
+    """How many days of the month had each status (only statuses that occur)."""
+    if days.empty:
+        return {}
+    return {k: int(v) for k, v in days["status"].value_counts().items()}
