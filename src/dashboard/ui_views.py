@@ -74,14 +74,10 @@ def inject_custom_css():
         /* Custom Header Banners: colours derive from the active theme's text
            colour (currentColor), so they follow light/dark switching. */
         .dashboard-header {
-            background: rgba(128, 128, 128, 0.06);
-            background: color-mix(in srgb, currentColor 4%, transparent);
-            border: 1px solid rgba(128, 128, 128, 0.2);
-            border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
-            border-left: 4px solid #2563eb;
-            padding: 16px 20px;
-            border-radius: 8px;
+            padding: 0 0 14px 0;
             margin-bottom: 20px;
+            border-bottom: 1px solid rgba(128, 128, 128, 0.25);
+            border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent);
         }
         .dashboard-header h2 { margin: 0; padding: 0; color: inherit; font-size: 1.4rem; font-weight: 600; }
         .dashboard-header p { margin: 4px 0 0 0; color: inherit; opacity: 0.72; font-size: 0.9rem; }
