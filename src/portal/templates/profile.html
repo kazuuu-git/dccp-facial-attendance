@@ -2,6 +2,11 @@
 {% block title %}Profile · DCCP Employee Portal{% endblock %}
 {% block content %}
 {% set initials = (employee.full_name.split(" ")[0][:1] ~ (employee.full_name.split(" ")[-1][:1] if employee.full_name.split(" ")|length > 1 else "")) | upper %}
+<header class="page-head">
+  <div class="eyebrow">Account</div>
+  <h1>Profile</h1>
+  <p>Your details, change requests and password.</p>
+</header>
 <div class="cols">
 <div class="col-main">
 <section class="card person">

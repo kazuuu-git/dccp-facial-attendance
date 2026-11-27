@@ -5,11 +5,16 @@
                  "extra": "Not scheduled", "pending": "Upcoming", "none": "No classes"} %}
 
 
+<header class="page-head">
+  <div class="eyebrow">My records</div>
+  <h1>Attendance</h1>
+  <p>Your scans and Daily Time Record, checked against your schedule.</p>
+</header>
 <div class="cols">
 <div class="col-main">
 <div class="month-nav">
   <a href="/attendance?m={{ prev_m }}" aria-label="Previous month">&#8249;</a>
-  <h1>{{ month_name }} {{ year }}</h1>
+  <h2>{{ month_name }} {{ year }}</h2>
   {% if show_next %}<a href="/attendance?m={{ next_m }}" aria-label="Next month">&#8250;</a>
   {% else %}<span class="disabled" aria-hidden="true">&#8250;</span>{% endif %}
 </div>

@@ -1,8 +1,12 @@
 {% extends "base.html" %}
 {% block title %}Schedule · DCCP Employee Portal{% endblock %}
 {% block content %}
-<h1>This week</h1>
-<p class="muted small lead">{{ source }}. Ask HR if something is wrong.</p>
+<header class="page-head">
+  <div class="eyebrow">My records</div>
+  <h1>Schedule</h1>
+  <p>{{ source }}. Ask HR if something is wrong.</p>
+</header>
+<div class="section-title"><h2>This week</h2></div>
 <section class="card">
   <ul class="agenda">
     {% for d in week %}
