@@ -1,3 +1,4 @@
+import html
 import re
 from datetime import datetime, timedelta
 import cv2
@@ -81,17 +82,48 @@ def inject_custom_css():
         }
         .dashboard-header h2 { margin: 0; padding: 0; color: inherit; font-size: 1.4rem; font-weight: 600; }
         .dashboard-header p { margin: 4px 0 0 0; color: inherit; opacity: 0.72; font-size: 0.9rem; }
+        /* Page title with its sidebar group: clearly the largest text on the
+           page; sections below use the smaller .section-head. */
+        .dashboard-header .eyebrow { margin: 0 0 4px 0; font-size: 0.72rem; font-weight: 600;
+            letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.55; }
+        .dashboard-header.large h2 { font-size: 1.9rem; font-weight: 700; letter-spacing: -0.015em; line-height: 1.2; }
+        .dashboard-header.large p { font-size: 0.95rem; margin-top: 6px; }
+        .section-head { margin: 1.6rem 0 0.15rem 0; font-size: 1.0625rem; font-weight: 600; line-height: 1.3; }
+        .section-head.first { margin-top: 0.4rem; }
+        .section-label { margin: 0.2rem 0 0.35rem 0; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.06em;
+            text-transform: uppercase; opacity: 0.6; }
         </style>
     """, unsafe_allow_html=True)
 
 
-def _header(title, subtitle):
+def _header(title, subtitle, group=None):
+    """Page title. With `group` (the sidebar group, e.g. "Records") it uses the larger style."""
+    if group:
+        st.markdown(f"""
+            <div class="dashboard-header large">
+                <div class="eyebrow">{html.escape(group)}</div>
+                <h2>{title}</h2>
+                <p>{subtitle}</p>
+            </div>
+        """, unsafe_allow_html=True)
+        return
     st.markdown(f"""
         <div class="dashboard-header">
             <h2>{title}</h2>
             <p>{subtitle}</p>
         </div>
     """, unsafe_allow_html=True)
+
+
+def _section(title, first=False):
+    """Section heading inside a page: smaller than the page title."""
+    css = "section-head first" if first else "section-head"
+    st.markdown(f'<div class="{css}">{html.escape(title)}</div>', unsafe_allow_html=True)
+
+
+def _label(text):
+    """Small uppercase label above a group of cards."""
+    st.markdown(f'<div class="section-label">{html.escape(text)}</div>', unsafe_allow_html=True)
 
 
 _MARKDOWN_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~$:])")
@@ -274,6 +306,7 @@ def render_logs_view():
     _header(
         "Live Attendance Logs",
         "Scans as they happen, newest first.",
+        group="Monitoring",
     )
 
     col_cat, col_search, col_status = st.columns(3)
@@ -298,12 +331,13 @@ def render_enrollment_view():
     _header(
         "Biometric Enrollment Module",
         "Register a new employee's face and details.",
+        group="Personnel",
     )
 
     col_form, col_cam = st.columns([1, 1], gap="large")
 
     with col_form:
-        st.subheader("1. Employee Information")
+        _section("1. Employee Information", first=True)
         with st.form("enrollment_form", clear_on_submit=False):
             emp_id = st.text_input("Employee ID", placeholder="e.g. DCCP-1001")
             emp_name = st.text_input("Full Name", placeholder="e.g. Juan Cruz")
@@ -319,11 +353,11 @@ def render_enrollment_view():
 
             st.info("💡 Ensure the face is well-lit and directly facing the camera for optimal embedding extraction.")
 
-            st.subheader("3. Verification")
+            _section("3. Verification")
             submit_btn = st.form_submit_button("Extract & Save Embedding", type="primary", use_container_width=True)
 
     with col_cam:
-        st.subheader("2. Face Capture")
+        _section("2. Face Capture", first=True)
         image_data = st.camera_input("Position face within the frame", label_visibility="collapsed")
 
     # Handle Submission (Outside the columns to use full width for alerts)
@@ -380,7 +414,7 @@ def render_enrollment_view():
 
 def _render_portal_account(accounts, emp_id):
     """Portal account status and HR actions for one employee (Manage Personnel)."""
-    st.subheader("Employee Portal Account")
+    _section("Employee Portal Account")
     shown = st.session_state.get("portal_temp_password")
     if shown and shown[0] == emp_id:
         st.session_state.pop("portal_temp_password", None)
@@ -442,6 +476,7 @@ def render_manage_personnel_view():
     _header(
         "Personnel Directory & Management",
         "View, edit or remove enrolled employees.",
+        group="Personnel",
     )
     _show_flash("personnel_flash")
 
@@ -481,7 +516,7 @@ def render_manage_personnel_view():
     filtered_df = filtered_df.assign(
         portal=filtered_df["employee_id"].map(lambda e: account_states.get(e, portal_accounts.STATE_NONE)))
 
-    st.subheader("Active Roster")
+    _section("Active Roster")
     st.dataframe(
         filtered_df,
         use_container_width=True,
@@ -502,7 +537,7 @@ def render_manage_personnel_view():
     col_edit, col_del = st.columns([3, 2], gap="medium")
 
     with col_edit:
-        st.subheader("Edit Employee Details")
+        _section("Edit Employee Details", first=True)
         edit_id = _choice_id(st.selectbox("Select Employee to Edit", options=emp_choices, key="edit_emp_select"))
         current = db.get_employee(edit_id) if edit_id else None
         if current:
@@ -540,7 +575,7 @@ def render_manage_personnel_view():
             _render_portal_account(accounts, edit_id)
 
     with col_del:
-        st.subheader("Deregister Employee")
+        _section("Deregister Employee", first=True)
         st.caption("Permanently remove an employee profile and facial embedding from the system.")
 
         selected_emp_del = st.selectbox("Select Employee to Deregister", options=emp_choices)
@@ -585,6 +620,7 @@ def render_tickets_view():
     _header(
         "Tickets",
         "Employee requests to change their details.",
+        group="Monitoring",
     )
     _show_flash("tickets_flash")
 
@@ -600,7 +636,7 @@ def render_tickets_view():
     with m3:
         st.metric("Rejected", sum(t["status"] == TICKET_REJECTED for t in tickets), border=True)
 
-    st.subheader("Pending Requests")
+    _section("Pending Requests")
     if not pending:
         st.info("No pending requests.")
     for ticket in pending:
@@ -677,7 +713,7 @@ def render_tickets_view():
                     except (ValueError, KeyError) as e:
                         st.error(f"Could not create the request: {e}")
 
-    st.subheader("History")
+    _section("History")
     resolved = [t for t in tickets if t["status"] != TICKET_PENDING]
     if not resolved:
         st.caption("No resolved tickets yet.")
@@ -727,6 +763,7 @@ def render_audit_view():
     _header(
         "Audit Log",
         "Every change made in the system, newest first.",
+        group="Records",
     )
 
     db = AttendanceDatabase()
@@ -880,6 +917,7 @@ def render_schedules_view():
     _header(
         "Schedules",
         "Weekly class and work schedules.",
+        group="Personnel",
     )
     _show_flash("schedules_flash")
     st.caption(
@@ -995,6 +1033,7 @@ def render_dtr_view():
     _header(
         "Daily Time Record",
         "Monthly time record per employee (CSC Form 48).",
+        group="Records",
     )
     employees = export_utils.fetch_enrolled_employees()
     if employees.empty:
@@ -1038,13 +1077,13 @@ def render_dtr_view():
                f"{counts.get(analytics.DAY_NO_TIME_OUT, 0)} forgot to time out"]
     if counts.get(analytics.DAY_UNSCHEDULED):
         summary.append(f"{counts[analytics.DAY_UNSCHEDULED]} attended without a schedule")
-    st.subheader("Month at a glance")
+    _section("Month at a glance")
     st.markdown(" · ".join(f"**{part}**" for part in summary))
     st.html(month_calendar_html(days, year, month, today=today))
     st.caption("Colours compare each day's scans with that day's schedule (own schedule, or the category "
                "template). Hover over a day for each class or work block and the in/out times.")
 
-    st.subheader("Daily Time Record (CSC Form 48)")
+    _section("Daily Time Record (CSC Form 48)")
     st.caption(f"Total undertime this month: {int(total_minutes // 60)} h {int(round(total_minutes % 60))} min. "
                "AM = sessions starting before 12:00 noon; PM = from 12:00 noon. Times are 12-hour.")
     st.dataframe(dtr, hide_index=True, use_container_width=True)
@@ -1126,6 +1165,7 @@ def render_analytics_view():
     _header(
         "Analytics",
         "Attendance, punctuality and security trends.",
+        group="Records",
     )
 
     logs = export_utils.fetch_attendance_logs()
@@ -1179,6 +1219,7 @@ def render_analytics_view():
     kpi = analytics.summary_kpis(today_rows, len(enrolled), int(blocked_range["Blocked attempts"].sum()))
     kpi["late"] = late_today["employee_id"].nunique() if not late_today.empty else 0
 
+    _label("Today")
     k1, k2, k3, k4 = st.columns(4)
     with k1:
         st.metric("Present today", f"{kpi['present']} of {kpi['enrolled']}", border=True,
@@ -1194,8 +1235,9 @@ def render_analytics_view():
                   help="Liveness checks that did not pass in the selected date range.")
 
     days = (end - start).days + 1
-    st.caption(f"Selected range: {start:%b %d} – {end:%b %d, %Y}. Changes are compared with the previous "
-               f"{days} day(s), {prev_start:%b %d} – {prev_end:%b %d}.")
+    _label("Selected range")
+    st.caption(f"{start:%b %d} – {end:%b %d, %Y}, compared with the previous {days} day(s) "
+               f"({prev_start:%b %d} – {prev_end:%b %d}).")
     p1, p2, p3, p4 = st.columns(4)
     with p1:
         st.metric("Attendance (range)", _fmt(period["attendance_pct"], "%"), border=True,
@@ -1219,20 +1261,20 @@ def render_analytics_view():
     )
 
     with tab_att:
-        st.subheader("Attendance and on-time rate per day")
+        _section("Attendance and on-time rate per day", first=True)
         rates = analytics.compliance_trend(compliance)
         if rates.empty:
             st.caption("No finished scheduled blocks in the selected range.")
         else:
             st.altair_chart(_line_by_category(rates, "Percent", series_title="Measure", y_domain=[0, 100]),
                             use_container_width=True)
-        st.subheader("People present per day")
+        _section("People present per day")
         trend = analytics.presence_trend(in_range, start, end)
         if trend.empty or trend.shape[1] == 0:
             st.caption("No arrivals in the selected range.")
         else:
             st.altair_chart(_line_by_category(trend, "People present"), use_container_width=True)
-        st.subheader("Busiest arrival times")
+        _section("Busiest arrival times")
         heat = analytics.arrival_heatmap(in_range)
         if heat.empty:
             st.caption("No arrivals in the selected range.")
@@ -1240,7 +1282,7 @@ def render_analytics_view():
             st.altair_chart(_heatmap_chart(heat), use_container_width=True)
 
     with tab_punct:
-        st.subheader("Scheduled blocks by result, per category")
+        _section("Scheduled blocks by result, per category", first=True)
         st.caption("Each class or work block that has ended, compared with the employee's sessions.")
         summary = analytics.compliance_summary(compliance)
         if summary.empty:
@@ -1251,7 +1293,7 @@ def render_analytics_view():
             st.altair_chart(_bar(stacked, "category", "Blocks", x_title=None, stack_field="Result"),
                             use_container_width=True)
             st.dataframe(summary, use_container_width=True)
-        st.subheader("Blocks needing attention")
+        _section("Blocks needing attention")
         flagged = compliance[compliance["result"] != analytics.RESULT_ON_TIME] if not compliance.empty else compliance
         st.dataframe(
             flagged.sort_values(["date", "employee_id"], ascending=[False, True]) if not flagged.empty else flagged,
@@ -1266,7 +1308,7 @@ def render_analytics_view():
             file_name=f"schedule_compliance_{start:%Y%m%d}-{end:%Y%m%d}.csv", mime="text/csv",
             disabled=compliance.empty, key="analytics_compliance_csv",
         )
-        st.subheader("Issues by weekday")
+        _section("Issues by weekday")
         st.caption("Shows recurring patterns, for example more late arrivals on Mondays.")
         pattern = analytics.weekday_pattern(compliance)
         if pattern.empty or pattern["Blocks"].sum() == 0:
@@ -1274,14 +1316,14 @@ def render_analytics_view():
         else:
             st.altair_chart(_bar(pattern, "weekday", "Blocks", x_title=None, stack_field="Result"),
                             use_container_width=True)
-        st.subheader("Arrival time distribution")
+        _section("Arrival time distribution")
         hist = analytics.arrival_histogram(in_range).reset_index(names="Hour")
         if not hist.empty:
             st.altair_chart(_bar(hist, "Hour", "Arrivals", x_title="Hour of first arrival", color="#2563eb"),
                             use_container_width=True)
 
     with tab_emp:
-        st.subheader("Employee scorecard")
+        _section("Employee scorecard", first=True)
         st.caption("One row per employee for the selected range, lowest on-time rate first.")
         scorecard = analytics.employee_scorecard(compliance, in_range)
         if scorecard.empty:
@@ -1302,7 +1344,7 @@ def render_analytics_view():
                 key="analytics_scorecard_csv",
             )
 
-            st.subheader("Employee detail")
+            _section("Employee detail")
             labels = {f"{r['Employee ID']} — {r['Name']}": r["Employee ID"] for r in scorecard.to_dict("records")}
             choice = st.selectbox("Employee", list(labels), key="analytics_employee")
             emp_id = labels.get(choice)
@@ -1345,7 +1387,7 @@ def render_analytics_view():
                     )
 
     with tab_hours:
-        st.subheader("Hours worked by category")
+        _section("Hours worked by category", first=True)
         st.caption("Sum of each time-in to time-out session, so time away between classes is not counted. "
                    "Sessions without a time-out are not counted.")
         hours = analytics.hours_by_category(in_range)
@@ -1357,17 +1399,17 @@ def render_analytics_view():
             st.dataframe(hours, use_container_width=True)
 
     with tab_sec:
-        st.subheader("Blocked attempts per day")
+        _section("Blocked attempts per day", first=True)
         blocked_chart = blocked_range.reset_index()
         blocked_chart["date"] = pd.to_datetime(blocked_chart["date"])
         st.altair_chart(_bar(blocked_chart, "date", "Blocked attempts", x_type="T", color="#b91c1c"),
                         use_container_width=True)
-        st.subheader("Most blocked attempts")
+        _section("Most blocked attempts")
         st.dataframe(analytics.top_blocked(scoped_logs, start, end), hide_index=True, use_container_width=True)
         st.caption("A blocked attempt means the liveness check did not pass; it is not necessarily a confirmed spoof.")
 
     with tab_follow:
-        st.subheader("Most late arrivals")
+        _section("Most late arrivals", first=True)
         late_blocks = compliance[compliance["result"].str.contains("Late")] if not compliance.empty else compliance
         if late_blocks.empty:
             st.caption("No late arrivals in the selected range.")
@@ -1377,7 +1419,7 @@ def render_analytics_view():
             top.columns = ["Employee ID", "Name", "Category", "Late blocks", "Avg minutes late"]
             top["Avg minutes late"] = top["Avg minutes late"].round(1)
             st.dataframe(top, hide_index=True, use_container_width=True)
-        st.subheader("Missing time-outs")
+        _section("Missing time-outs")
         st.caption("Past days where someone timed in but never timed out.")
         st.dataframe(analytics.missing_time_outs(in_range, today), hide_index=True, use_container_width=True)
 
@@ -1387,6 +1429,7 @@ def render_export_view():
     _header(
         "Data Export Hub",
         "Download attendance records as CSV.",
+        group="Records",
     )
 
     df = export_utils.fetch_attendance_logs()
@@ -1395,7 +1438,7 @@ def render_export_view():
     col_filter, col_preview = st.columns([1, 2], gap="medium")
 
     with col_filter:
-        st.subheader("Filter Parameters")
+        _section("Filter Parameters", first=True)
 
         # 1. Employee filter
         emp_options = ["All Personnel"]
@@ -1482,7 +1525,7 @@ def render_export_view():
         )
 
     with col_preview:
-        st.subheader("Live Data Preview")
+        _section("Live Data Preview", first=True)
         if has_filtered_records:
             st.dataframe(filtered_export_df, use_container_width=True, hide_index=True)
         elif has_records:

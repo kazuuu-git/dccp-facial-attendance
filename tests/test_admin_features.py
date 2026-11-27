@@ -405,7 +405,7 @@ class TestTicketTextIsEscaped(PageTestCase):
         self.enroll("SYN-1", "Evil **Bold** [click](http://example.invalid)")
         self.db.create_ticket("SYN-1", {"category": IT_ADMIN}, reason="see [here](http://example.invalid)")
         st = self.render(ui_views.render_tickets_view, text=None)
-        header = st.markdown.call_args_list[-1].args[0]
+        header = next(c.args[0] for c in st.markdown.call_args_list if "Ticket #" in c.args[0])
         self.assertNotIn("**Bold**", header)
         self.assertNotIn("](http", header)
         self.assertIn(r"\*\*Bold\*\*", header)
