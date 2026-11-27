@@ -12,6 +12,7 @@ The SAMPLE_TEMPLATES below are placeholders until the institution's real
 schedules are entered.
 """
 
+import re
 from datetime import date, datetime, time, timedelta
 from typing import Dict, Iterable, List, Optional, Tuple
 
@@ -53,15 +54,58 @@ SAMPLE_TEMPLATES: Dict[str, List[Tuple[int, str, str, str]]] = {
 }
 
 
+_TIME_12H_RE = re.compile(r"^(\d{1,2})(?::?(\d{2}))?\s*([ap])\.?\s*m?\.?$", re.IGNORECASE)
+_TIME_24H_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
+
+
+def parse_time_input(value) -> time:
+    """
+    Parses a time typed by a person: 12-hour ("7:30 AM", "7:30am", "3:30 pm",
+    "7 PM", "730pm") or 24-hour from 13:00 ("13:00", "19:30") and "00:xx".
+    "7:30" without AM/PM is refused because it is ambiguous. Raises ValueError.
+    """
+    if isinstance(value, time):
+        return value.replace(second=0, microsecond=0)
+    text = str(value or "").strip()
+    match = _TIME_12H_RE.match(text)
+    if match:
+        hour, minute = int(match.group(1)), int(match.group(2) or 0)
+        if not 1 <= hour <= 12 or minute > 59:
+            raise ValueError(f"{text!r} is not a valid time.")
+        hour = hour % 12 + (12 if match.group(3).lower() == "p" else 0)
+        return time(hour, minute)
+    match = _TIME_24H_RE.match(text)
+    if match:
+        hour, minute = int(match.group(1)), int(match.group(2))
+        if hour > 23 or minute > 59:
+            raise ValueError(f"{text!r} is not a valid time.")
+        if 1 <= hour <= 12:
+            raise ValueError(f"Add AM or PM to {text!r} (for example {hour}:{minute:02d} AM).")
+        return time(hour, minute)
+    raise ValueError(f"Time must look like 7:30 AM or 3:30 PM, got {text!r}." if text else "Time is missing.")
+
+
+def format_12h(value) -> str:
+    """time or "HH:MM" -> "7:30 AM"."""
+    t = parse_hhmm(value)
+    return f"{t.hour % 12 or 12}:{t.minute:02d} {'AM' if t.hour < 12 else 'PM'}"
+
+
 def parse_hhmm(value) -> time:
-    """Parses "HH:MM" (or a datetime.time) into a time; raises ValueError."""
+    """
+    Parses stored "HH:MM" (24-hour) or a datetime.time; also accepts 12-hour
+    text such as "3:30 PM" (e.g. from a CSV import). Raises ValueError.
+    """
     if isinstance(value, time):
         return value.replace(second=0, microsecond=0)
     text = str(value).strip()
     try:
         return datetime.strptime(text, "%H:%M").time()
     except ValueError:
-        raise ValueError(f"Time must be HH:MM (24-hour), got {text!r}.")
+        pass
+    if _TIME_12H_RE.match(text):
+        return parse_time_input(text)
+    raise ValueError(f"Time must be HH:MM (24-hour) or like 3:30 PM, got {text!r}.")
 
 
 def parse_weekday(value) -> int:

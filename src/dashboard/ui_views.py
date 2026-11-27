@@ -716,7 +716,11 @@ def render_audit_view():
 
 # ---------------------------------------------------------------- schedules
 
-SCHEDULE_COLUMNS = ["Day", "Start", "End", "Label"]
+SCHEDULE_COLUMNS = ["Day", "Start", "End", "Label", "Remove"]
+# Times are typed as text (e.g. 7:30 AM) because Streamlit's time picker shows
+# 24-hour time on many computers. This pattern only catches obvious typos;
+# schedule_rules.parse_time_input does the real check.
+_TIME_TEXT_PATTERN = r"^\s*\d{1,2}(:?\d{2})?\s*([AaPp]\.?\s*[Mm]?\.?)?\s*$"
 SCHEDULE_CSV_EXAMPLE = (
     "employee_id,day,start,end,label,valid_from,valid_to\n"
     "DCCP-1001,Mon,07:30,08:50,IT 101 Room 204,2026-08-12,2026-12-20\n"
@@ -727,25 +731,50 @@ SCHEDULE_CSV_EXAMPLE = (
 
 def _blocks_frame(blocks):
     return pd.DataFrame(
-        [{"Day": schedule_rules.WEEKDAYS[b["weekday"]], "Start": schedule_rules.parse_hhmm(b["start"]),
-          "End": schedule_rules.parse_hhmm(b["end"]), "Label": b.get("label") or ""} for b in blocks],
+        [{"Day": schedule_rules.WEEKDAYS[b["weekday"]], "Start": schedule_rules.format_12h(b["start"]),
+          "End": schedule_rules.format_12h(b["end"]), "Label": b.get("label") or "", "Remove": False}
+         for b in blocks],
         columns=SCHEDULE_COLUMNS,
     )
 
 
+def _blank(value):
+    return value is None or (isinstance(value, float) and pd.isna(value)) or str(value).strip() == ""
+
+
 def _frame_to_blocks(frame):
-    blocks = []
-    for row in frame.to_dict("records"):
-        if not row.get("Day") or row.get("Start") is None or row.get("End") is None:
+    """
+    Editor rows -> (blocks, problems). Rows ticked Remove and completely empty
+    rows are skipped. Each other row needs a day and 12-hour start and end
+    times; rows that do not are listed in `problems` (row numbers as shown).
+    """
+    blocks, problems = [], []
+    for number, row in enumerate(frame.to_dict("records"), start=1):
+        if row.get("Remove") is True:
             continue
-        if pd.isna(row.get("Start")) or pd.isna(row.get("End")):
+        if all(_blank(row.get(col)) for col in ("Day", "Start", "End", "Label")):
             continue
-        blocks.append({"day": row["Day"], "start": row["Start"], "end": row["End"], "label": row.get("Label") or ""})
-    return blocks
+        try:
+            if _blank(row.get("Day")):
+                raise ValueError("choose a day.")
+            start = schedule_rules.parse_time_input(row.get("Start"))
+            end = schedule_rules.parse_time_input(row.get("End"))
+            if end <= start:
+                raise ValueError("end time must be after the start time.")
+        except ValueError as e:
+            problems.append(f"Row {number}: {e}")
+            continue
+        blocks.append({"day": row["Day"], "start": start, "end": end,
+                       "label": "" if _blank(row.get("Label")) else str(row["Label"]).strip()})
+    return blocks, problems
 
 
 def _schedule_editor(frame, key):
-    return st.data_editor(
+    st.caption(
+        "Type times as 12-hour, e.g. **7:30 AM** or **3:30 PM**. Add a block with the **+** row at the "
+        "bottom. To delete a block, tick **Remove**, then save."
+    )
+    edited = st.data_editor(
         frame,
         key=key,
         num_rows="dynamic",
@@ -753,18 +782,29 @@ def _schedule_editor(frame, key):
         use_container_width=True,
         column_config={
             "Day": st.column_config.SelectboxColumn("Day", options=schedule_rules.WEEKDAYS, required=True),
-            "Start": st.column_config.TimeColumn("Start", format="hh:mm a", step=300, required=True),
-            "End": st.column_config.TimeColumn("End", format="hh:mm a", step=300, required=True),
+            "Start": st.column_config.TextColumn("Start", help="12-hour time, e.g. 7:30 AM",
+                                                 validate=_TIME_TEXT_PATTERN, required=True),
+            "End": st.column_config.TextColumn("End", help="12-hour time, e.g. 3:30 PM",
+                                               validate=_TIME_TEXT_PATTERN, required=True),
             "Label": st.column_config.TextColumn("Label (subject, room, ...)"),
+            "Remove": st.column_config.CheckboxColumn("Remove", help="Tick to delete this block when you save.",
+                                                      default=False),
         },
     )
+    blocks, problems = _frame_to_blocks(edited)
+    for problem in problems:
+        st.warning(problem)
+    removing = int((edited["Remove"] == True).sum()) if "Remove" in edited.columns else 0  # noqa: E712
+    if removing:
+        st.caption(f"{removing} block(s) ticked for removal. They are deleted when you save.")
+    return blocks, problems
 
 
-def _render_week_calendar(frame):
+def _render_week_calendar(blocks):
     """Weekly calendar of the blocks in the editor (including unsaved edits); today is highlighted."""
     st.markdown("**Weekly view**")
-    st.html(week_calendar_html(_frame_to_blocks(frame), today_weekday=datetime.now().weekday()))
-    st.caption("Shows the table below, including changes not saved yet.")
+    st.html(week_calendar_html(blocks, today_weekday=datetime.now().weekday()))
+    st.caption("Shows the table below, including changes not saved yet. Today is highlighted.")
 
 
 def render_schedules_view():
@@ -807,9 +847,9 @@ def render_schedules_view():
                                "Manage Personnel or give them their own schedule here.")
                 calendar_slot = st.container()
                 st.markdown("**Edit blocks**")
-                edited = _schedule_editor(_blocks_frame(own or template), key=f"schedule_editor_{emp_id}")
+                blocks, problems = _schedule_editor(_blocks_frame(own or template), key=f"schedule_editor_{emp_id}")
                 with calendar_slot:
-                    _render_week_calendar(edited)
+                    _render_week_calendar(blocks)
                 col_from, col_to = st.columns(2)
                 with col_from:
                     valid_from = st.date_input("Valid from (optional, e.g. semester start)",
@@ -826,8 +866,10 @@ def render_schedules_view():
                     if st.button("Save as this employee's schedule", type="primary", use_container_width=True,
                                  key=f"schedule_save_{emp_id}"):
                         try:
+                            if problems:
+                                raise ValueError("fix the rows listed above first.")
                             db.save_employee_schedule(
-                                emp_id, _frame_to_blocks(edited),
+                                emp_id, blocks,
                                 valid_from.isoformat() if valid_from else None,
                                 valid_to.isoformat() if valid_to else None,
                                 actor=DASHBOARD_ACTOR,
@@ -849,12 +891,14 @@ def render_schedules_view():
         st.caption("Applies to every employee in this category who has no schedule of their own.")
         calendar_slot = st.container()
         st.markdown("**Edit blocks**")
-        edited_tpl = _schedule_editor(_blocks_frame(template), key=f"template_editor_{category}")
+        tpl_blocks, tpl_problems = _schedule_editor(_blocks_frame(template), key=f"template_editor_{category}")
         with calendar_slot:
-            _render_week_calendar(edited_tpl)
+            _render_week_calendar(tpl_blocks)
         if st.button("Save template", type="primary", key=f"template_save_{category}"):
             try:
-                db.save_template(category, _frame_to_blocks(edited_tpl), actor=DASHBOARD_ACTOR)
+                if tpl_problems:
+                    raise ValueError("fix the rows listed above first.")
+                db.save_template(category, tpl_blocks, actor=DASHBOARD_ACTOR)
                 st.session_state["schedules_flash"] = f"Saved the {category} template."
                 st.rerun()
             except ValueError as e:
@@ -863,7 +907,7 @@ def render_schedules_view():
     with tab_csv:
         st.markdown(
             "Upload a CSV with one row per class or work block. Columns: **employee_id, day, start, end**, "
-            "and optional **label, valid_from, valid_to** (YYYY-MM-DD). Times are 24-hour HH:MM. Each "
+            "and optional **label, valid_from, valid_to** (YYYY-MM-DD). Times can be 24-hour (15:30) or 12-hour (3:30 PM). Each "
             "employee in the file gets their schedule replaced by their rows."
         )
         st.code(SCHEDULE_CSV_EXAMPLE, language="csv")

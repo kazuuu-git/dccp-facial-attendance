@@ -37,7 +37,7 @@ class TestRules(unittest.TestCase):
         self.assertEqual([(b["weekday"], b["start"]) for b in out], [(0, "07:30"), (0, "15:30")])
         for bad in ([{"day": "Xyz", "start": "07:00", "end": "08:00"}],
                     [{"day": "Mon", "start": "09:00", "end": "08:00"}],
-                    [{"day": "Mon", "start": "7am", "end": "08:00"}],
+                    [{"day": "Mon", "start": "7.30", "end": "08:00"}],
                     [{"day": "Mon", "start": "07:00", "end": "09:00"}, {"day": "Mon", "start": "08:00", "end": "10:00"}]):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 schedule_rules.normalize_blocks(bad)
@@ -240,6 +240,30 @@ class TestPages(DbCase):
         st.dataframe.assert_called()
         self.assertTrue(st.download_button.call_args.kwargs["file_name"].startswith("DTR_F1_"))
 
+    def test_save_refused_while_a_row_is_invalid(self):
+        st = fake_st()
+        bad = pd.DataFrame([{"Day": "Mon", "Start": "3:30", "End": "5:00 PM", "Label": "x", "Remove": False}])
+        st.data_editor.side_effect = lambda frame, **kw: bad
+        st.button.side_effect = lambda label, **kw: label.startswith("Save as this employee")
+        self.render(ui_views.render_schedules_view, st)
+        self.assertNotEqual(self.db.effective_schedule("F1", MON)[0], "custom")
+        self.assertTrue(any("AM or PM" in c.args[0] for c in st.warning.call_args_list))
+        self.assertTrue(any("fix the rows" in c.args[0] for c in st.error.call_args_list))
+
+    def test_ticked_rows_are_deleted_on_save(self):
+        st = fake_st()
+        def tick_second(frame, **kw):
+            frame = frame.copy()
+            frame.loc[1, "Remove"] = True
+            return frame
+        st.data_editor.side_effect = tick_second
+        st.button.side_effect = lambda label, **kw: label.startswith("Save as this employee")
+        before = len(self.db.effective_schedule("F1", MON)[1])
+        self.render(ui_views.render_schedules_view, st)
+        source, blocks = self.db.effective_schedule("F1", MON)
+        self.assertEqual(source, "custom")
+        self.assertEqual(len(blocks), before - 1)
+
     def test_schedules_page_shows_weekly_calendar(self):
         st = fake_st()
         self.render(ui_views.render_schedules_view, st)
@@ -247,6 +271,47 @@ class TestPages(DbCase):
         self.assertEqual(len(pages), 2, "one calendar on each editing tab")
         self.assertIn("SAMPLE class A", pages[0])
         self.assertIn("7:30 - 8:50", pages[0])
+
+
+class TestTwelveHourEntry(unittest.TestCase):
+    def test_parse_time_input(self):
+        from datetime import time
+        parse = schedule_rules.parse_time_input
+        for text, expected in [("7:30 AM", time(7, 30)), ("7:30am", time(7, 30)), ("3:30 pm", time(15, 30)),
+                               ("3:30 P.M.", time(15, 30)), ("7 PM", time(19, 0)), ("730pm", time(19, 30)),
+                               ("12:00 PM", time(12, 0)), ("12:15 AM", time(0, 15)), ("13:00", time(13, 0)),
+                               ("19:30", time(19, 30)), ("00:30", time(0, 30))]:
+            self.assertEqual(parse(text), expected, text)
+        for bad in ("7:30", "3:30", "13:30 PM", "0:30 AM", "7:75 AM", "seven", "", None):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                parse(bad)
+        with self.assertRaisesRegex(ValueError, "AM or PM"):
+            parse("3:30")
+
+    def test_format_and_stored_values(self):
+        self.assertEqual(schedule_rules.format_12h("07:30"), "7:30 AM")
+        self.assertEqual(schedule_rules.format_12h("15:05"), "3:05 PM")
+        self.assertEqual(schedule_rules.format_12h("12:00"), "12:00 PM")
+        self.assertEqual(schedule_rules.format_12h("00:10"), "12:10 AM")
+        # Stored/CSV values stay 24-hour; CSV may also use 12-hour.
+        self.assertEqual(schedule_rules.normalize_blocks(
+            [{"day": "Mon", "start": "3:30 PM", "end": "17:00"}])[0]["start"], "15:30")
+
+    def test_editor_rows_remove_and_problems(self):
+        frame = pd.DataFrame([
+            {"Day": "Mon", "Start": "7:30 AM", "End": "8:50 AM", "Label": "IT 101", "Remove": False},
+            {"Day": "Mon", "Start": "3:30 PM", "End": "5:00 PM", "Label": "IT 205", "Remove": True},
+            {"Day": "Tue", "Start": "3:30", "End": "5:00 PM", "Label": "ambiguous", "Remove": False},
+            {"Day": "Wed", "Start": "5:00 PM", "End": "3:00 PM", "Label": "backwards", "Remove": False},
+            {"Day": None, "Start": None, "End": None, "Label": None, "Remove": None},
+        ])
+        blocks, problems = ui_views._frame_to_blocks(frame)
+        self.assertEqual([(b["day"], b["label"]) for b in blocks], [("Mon", "IT 101")], "removed row is dropped")
+        self.assertEqual(len(problems), 2)
+        self.assertTrue(problems[0].startswith("Row 3:") and "AM or PM" in problems[0])
+        self.assertTrue(problems[1].startswith("Row 4:"))
+        self.assertEqual(list(ui_views._blocks_frame(schedule_rules.normalize_blocks(SPLIT))["Start"]),
+                         ["7:30 AM", "3:30 PM"])
 
 
 class TestWeekCalendar(unittest.TestCase):
@@ -261,6 +326,8 @@ class TestWeekCalendar(unittest.TestCase):
         self.assertEqual([h.split(">")[1].split("<")[0] for h in heads],
                          ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"], "week starts on Sunday")
         self.assertIn("dccp-cal-today", heads[5], "Friday highlighted")
+        self.assertIn(">Today<", heads[5], "today is labelled")
+        self.assertNotIn(">Today<", "".join(heads[:5] + heads[6:]))
         self.assertIn("7:30 - 8:30", page)
         self.assertIn("4:30 - 7:30", page)
         self.assertIn(f"top:{0.5 * HOUR_PX:.1f}px;height:{HOUR_PX:.1f}px", page, "7:30-8:30 from a 7am start")

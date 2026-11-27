@@ -13,6 +13,7 @@ DAY_ORDER = [6, 0, 1, 2, 3, 4, 5]
 HOUR_PX = 44
 DEFAULT_FIRST_HOUR = 7
 DEFAULT_LAST_HOUR = 21
+TODAY_TAG = '<span class="dccp-cal-tag">Today</span>'
 
 
 def _minutes(t) -> int:
@@ -80,7 +81,7 @@ def week_calendar_html(blocks: Iterable[dict], today_weekday: Optional[int] = No
 
     heads = "".join(
         f'<div class="dccp-cal-head{" dccp-cal-today" if wd == today_weekday else ""}">'
-        f'{schedule_rules.WEEKDAYS[wd]}</div>'
+        f'{schedule_rules.WEEKDAYS[wd]}{TODAY_TAG if wd == today_weekday else ""}</div>'
         for wd in DAY_ORDER
     )
     empty = "" if items else '<div class="dccp-cal-empty">No scheduled blocks.</div>'
@@ -97,6 +98,8 @@ def week_calendar_html(blocks: Iterable[dict], today_weekday: Optional[int] = No
 .dccp-cal-col {{ position: relative; border-left: 1px solid rgba(128,128,128,.3);
   background-image: repeating-linear-gradient(to bottom, rgba(128,128,128,.28) 0 1px, transparent 1px {HOUR_PX / 2}px); }}
 .dccp-cal-today {{ background-color: rgba(202,160,0,.18); }}
+.dccp-cal-tag {{ margin-left: 6px; padding: 1px 6px; border-radius: 9px; font-size: 10px; font-weight: 600;
+  background: #ca9a00; color: #1a1a1a; vertical-align: 1px; }}
 .dccp-cal-event {{ position: absolute; left: 3px; right: 3px; overflow: hidden; border-radius: 4px;
   background: #1e3a6e; border: 1px solid #5b7fc4; color: #fff; box-sizing: border-box; }}
 .dccp-cal-when {{ background: rgba(255,255,255,.10); padding: 1px 5px; font-size: 10.5px; white-space: nowrap; }}
