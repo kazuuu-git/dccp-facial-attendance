@@ -5,9 +5,49 @@ import pandas as pd
 import streamlit as st
 
 from src.dashboard import export_utils
-from src.database.db_manager import AttendanceDatabase
+from src.database.db_manager import (
+    EMPLOYEE_CATEGORIES,
+    TICKET_APPROVED,
+    TICKET_CANCELLED,
+    TICKET_PENDING,
+    TICKET_REJECTED,
+    AttendanceDatabase,
+)
 from src.liveness.anti_spoof import PassiveLivenessEngine
 from src.recognition.matcher import FaceRecognitionEngine
+
+# Recorded as "who" in the audit log for changes made from this dashboard.
+# Replace with the signed-in administrator once dashboard login exists.
+DASHBOARD_ACTOR = "Admin (dashboard)"
+
+# The attendance table refreshes itself this often (seconds).
+AUTO_REFRESH_SECONDS = 5
+
+FIELD_LABELS = {
+    "full_name": "Full name",
+    "category": "Category",
+    "email": "Email",
+    "contact_number": "Contact number",
+}
+
+CATEGORY_ALL = "All categories"
+CATEGORY_UNASSIGNED = "Unassigned"
+CATEGORY_NOT_ENROLLED = "Not Enrolled"
+CATEGORY_FILTER_OPTIONS = [CATEGORY_ALL, *EMPLOYEE_CATEGORIES, CATEGORY_UNASSIGNED, CATEGORY_NOT_ENROLLED]
+
+AUDIT_ACTION_LABELS = {
+    "EMPLOYEE_ENROLLED": "Employee enrolled",
+    "EMPLOYEE_RE_ENROLLED": "Employee re-enrolled (face replaced)",
+    "EMPLOYEE_UPDATED": "Employee details changed",
+    "EMPLOYEE_DELETED": "Employee deleted",
+    "TICKET_CREATED": "Ticket submitted",
+    "TICKET_APPROVED": "Ticket approved",
+    "TICKET_REJECTED": "Ticket rejected",
+    "LOGS_CLEARED": "Attendance logs cleared",
+    "EMPLOYEES_CLEARED": "All employees cleared",
+    "DATABASE_RESET": "Database reset",
+}
+
 
 def inject_custom_css():
     """Injects custom CSS to style the Streamlit interface cleanly."""
@@ -31,12 +71,47 @@ def inject_custom_css():
     """, unsafe_allow_html=True)
 
 
+def _header(title, subtitle):
+    st.markdown(f"""
+        <div class="dashboard-header">
+            <h2>{title}</h2>
+            <p>{subtitle}</p>
+        </div>
+    """, unsafe_allow_html=True)
+
+
+def _show_flash(key):
+    """Shows a one-time message saved before st.rerun()."""
+    message = st.session_state.pop(key, None)
+    if message:
+        st.success(message)
+
+
+def _employee_choices(rows):
+    return [f"{r['employee_id']} — {r['full_name']}" for r in rows]
+
+
+def _choice_id(choice):
+    return choice.split(" — ")[0] if choice else None
+
+
 # Status filter options, matched against the values the database actually stores:
 # "Passed" for verified attendance, "Failed (...)" for blocked attempts.
 STATUS_ALL = "All"
 STATUS_PASSED = "Passed"
 STATUS_BLOCKED = "Blocked (liveness check did not pass)"
 STATUS_FILTER_OPTIONS = [STATUS_ALL, STATUS_PASSED, STATUS_BLOCKED]
+
+LOG_DISPLAY_COLUMNS = ["date", "time_in", "time_out", "employee_id", "full_name", "category", "spoof_status"]
+LOG_COLUMN_LABELS = {
+    "date": "Date",
+    "time_in": "Time In",
+    "time_out": "Time Out",
+    "employee_id": "Employee ID",
+    "full_name": "Name",
+    "category": "Category",
+    "spoof_status": "Status",
+}
 
 METRIC_HELP_ENTRIES = (
     "Stored attendance and blocked-attempt rows. A time-in and its time-out "
@@ -70,35 +145,35 @@ def filter_logs_by_status(df, choice):
     return df
 
 
+def filter_logs(df, status_choice, category_choice=CATEGORY_ALL, search=""):
+    """Applies the status, category and name/ID search filters of the logs page."""
+    out = filter_logs_by_status(df, status_choice)
+    if category_choice and category_choice != CATEGORY_ALL and "category" in out.columns:
+        out = out[out["category"] == category_choice]
+    query = (search or "").strip().lower()
+    if query:
+        out = out[
+            out["employee_id"].astype(str).str.lower().str.contains(query, regex=False)
+            | out["full_name"].astype(str).str.lower().str.contains(query, regex=False)
+        ]
+    return out
+
+
 def _sample_preview_logs():
     """Display-only layout preview rows. Never written to the database or exported."""
     return pd.DataFrame({
         "employee_id": ["SAMPLE-01", "SAMPLE-02", "SAMPLE-03", "SAMPLE-04"],
         "full_name": ["Juan Dela Cruz", "Maria Santos", "Pedro Penduko", "Unknown / Not Enrolled"],
+        "category": ["Faculty Member", "Non-Teaching Personnel", "IT Administrator", CATEGORY_NOT_ENROLLED],
         "date": ["2026-10-28", "2026-10-28", "2026-10-28", "2026-10-28"],
-        "time_in": ["07:45 AM", "07:52 AM", "08:05 AM", "--"],
+        "time_in": ["08:05 AM", "07:52 AM", "07:45 AM", "--"],
         "time_out": ["--", "--", "--", "--"],
         "spoof_status": ["Passed", "Passed", "Passed", "Failed (Spoof Detected, Score: 0.12)"],
     })
 
 
-def render_logs_view():
-    inject_custom_css()
-    
-    col_title, col_btn = st.columns([4, 1])
-    with col_title:
-        st.markdown("""
-            <div class="dashboard-header">
-                <h2>Live Attendance Logs</h2>
-                <p>Monitor real-time employee clock-in records and passive anti-spoofing outcomes.</p>
-            </div>
-        """, unsafe_allow_html=True)
-    with col_btn:
-        st.write("")
-        if st.button("🔄 Refresh Logs", use_container_width=True, type="primary"):
-            st.rerun()
-
-    # Fetch real data from SQLite
+def _render_live_logs(status_choice, category_choice, search):
+    """Metrics and attendance table; re-run every AUTO_REFRESH_SECONDS."""
     df = export_utils.fetch_attendance_logs()
 
     # Empty log: show a display-only sample table, but never derive counts from it.
@@ -121,37 +196,74 @@ def render_logs_view():
     with met3:
         st.metric(label="Blocked attempts", value=metric_values[2], help=METRIC_HELP_BLOCKED, border=True)
 
-    st.divider()
+    display_df = filter_logs(df, status_choice, category_choice, search)
+    columns = [c for c in LOG_DISPLAY_COLUMNS if c in display_df.columns]
 
-    # Interactive Filter
-    status_filter = st.selectbox("Filter Display by Verification Status", STATUS_FILTER_OPTIONS)
-    display_df = filter_logs_by_status(df, status_filter)
-
+    st.caption(
+        f"Newest activity first · refreshes automatically every {AUTO_REFRESH_SECONDS} s · "
+        f"last updated {datetime.now().strftime('%I:%M:%S %p')} · "
+        f"showing {len(display_df)} of {len(df)} row(s)"
+    )
     if is_sample:
         st.caption("Sample data: display only, not stored or exported.")
-    st.dataframe(display_df, use_container_width=True, hide_index=True)
+    st.dataframe(
+        display_df[columns],
+        use_container_width=True,
+        hide_index=True,
+        column_config={c: LOG_COLUMN_LABELS[c] for c in columns},
+    )
+
+
+def render_logs_view():
+    inject_custom_css()
+    _header(
+        "Live Attendance Logs",
+        "Monitor real-time employee clock-in records and passive anti-spoofing outcomes.",
+    )
+
+    col_cat, col_search, col_status = st.columns(3)
+    with col_cat:
+        category_choice = st.selectbox("Category", CATEGORY_FILTER_OPTIONS, key="logs_category")
+    with col_search:
+        search = st.text_input("Search", placeholder="Name or Employee ID", key="logs_search")
+    with col_status:
+        status_choice = st.selectbox(
+            "Filter Display by Verification Status",
+            STATUS_FILTER_OPTIONS,
+            index=STATUS_FILTER_OPTIONS.index(STATUS_PASSED),
+            key="logs_status",
+        )
+
+    # Only this part refreshes on the timer, so the filters above keep their values.
+    st.fragment(_render_live_logs, run_every=AUTO_REFRESH_SECONDS)(status_choice, category_choice, search)
 
 
 def render_enrollment_view():
     inject_custom_css()
-    
-    st.markdown("""
-        <div class="dashboard-header green">
-            <h2>Biometric Enrollment Module</h2>
-            <p>Capture and store mathematical 512-dimensional facial embeddings for new personnel.</p>
-        </div>
-    """, unsafe_allow_html=True)
+    _header(
+        "Biometric Enrollment Module",
+        "Capture and store mathematical 512-dimensional facial embeddings for new personnel.",
+    )
 
     col_form, col_cam = st.columns([1, 1], gap="large")
-    
+
     with col_form:
         st.subheader("1. Employee Information")
         with st.form("enrollment_form", clear_on_submit=False):
             emp_id = st.text_input("Employee ID", placeholder="e.g. DCCP-1001")
             emp_name = st.text_input("Full Name", placeholder="e.g. Juan Cruz")
-            
+            emp_category = st.selectbox(
+                "Category", EMPLOYEE_CATEGORIES, index=None, placeholder="Select a category",
+            )
+            emp_email = st.text_input("Email (optional)", placeholder="e.g. juan.cruz@dccp.edu.ph")
+            emp_contact = st.text_input("Contact Number (optional)", placeholder="e.g. 0917 123 4567")
+            replace_existing = st.checkbox(
+                "If this Employee ID is already enrolled, replace their face data",
+                value=False,
+            )
+
             st.info("💡 Ensure the face is well-lit and directly facing the camera for optimal embedding extraction.")
-            
+
             st.subheader("3. Verification")
             submit_btn = st.form_submit_button("Extract & Save Embedding", type="primary", use_container_width=True)
 
@@ -163,11 +275,21 @@ def render_enrollment_view():
     if submit_btn:
         if not emp_id or not emp_name:
             st.error("⚠️ Please provide both an Employee ID and Full Name.")
+        elif emp_category is None:
+            st.error("⚠️ Please select the employee's category.")
         elif image_data is None:
             st.error("📸 Please capture a photo using the camera input above.")
         else:
             with st.spinner("Extracting 512-D embedding via InsightFace..."):
                 try:
+                    db = AttendanceDatabase()
+                    if db.get_employee(emp_id.strip()) is not None and not replace_existing:
+                        st.error(
+                            f"⚠️ Employee ID {emp_id.strip()} is already enrolled. To change their details use "
+                            "**Manage Personnel**; to replace their face data tick the replace option."
+                        )
+                        return
+
                     # Convert uploaded camera bytes to OpenCV BGR image
                     file_bytes = np.asarray(bytearray(image_data.read()), dtype=np.uint8)
                     frame = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
@@ -189,8 +311,11 @@ def render_enrollment_view():
                                 f"(Live score: {live_score:.2f}). Please present a live, physical face in good lighting."
                             )
                         else:
-                            db = AttendanceDatabase()
-                            db.enroll_employee(emp_id.strip(), emp_name.strip(), embedding)
+                            db.enroll_employee(
+                                emp_id.strip(), emp_name.strip(), embedding,
+                                category=emp_category, email=emp_email, contact_number=emp_contact,
+                                actor=DASHBOARD_ACTOR,
+                            )
 
                             st.toast(f"Embedding generated for {emp_id}!", icon="🧬")
                             st.success(f"✅ Successfully enrolled **{emp_name}** ({emp_id})! 512-D embedding saved to SQLite.")
@@ -200,91 +325,346 @@ def render_enrollment_view():
 
 def render_manage_personnel_view():
     inject_custom_css()
-
-    st.markdown("""
-        <div class="dashboard-header blue">
-            <h2>Personnel Directory & Management</h2>
-            <p>Inspect enrolled company personnel, verify biometric registration, and manage active records.</p>
-        </div>
-    """, unsafe_allow_html=True)
+    _header(
+        "Personnel Directory & Management",
+        "Inspect enrolled personnel, edit their details, and manage active records. Every change is audited.",
+    )
+    _show_flash("personnel_flash")
 
     db = AttendanceDatabase()
     emp_df = export_utils.fetch_enrolled_employees()
     total_enrolled = len(emp_df)
 
-    col_m1, col_m2 = st.columns([1, 3])
+    col_m1, col_m2, col_m3 = st.columns([1, 2, 1])
     with col_m1:
         st.metric(label="Total Enrolled Personnel", value=total_enrolled, border=True)
     with col_m2:
         search_query = st.text_input("🔍 Search Personnel", placeholder="Filter by Employee ID or Full Name...")
+    with col_m3:
+        category_filter = st.selectbox(
+            "Category", [CATEGORY_ALL, *EMPLOYEE_CATEGORIES, CATEGORY_UNASSIGNED], key="personnel_category"
+        )
 
     st.divider()
 
     if emp_df.empty:
         st.info("No personnel currently enrolled in the database. Use the **Enroll New Employee** module to register personnel.")
-    else:
-        filtered_df = emp_df.copy()
-        if search_query:
-            q = search_query.lower()
-            # regex=False: characters such as "(" or "*" are matched literally.
-            filtered_df = filtered_df[
-                filtered_df["employee_id"].astype(str).str.lower().str.contains(q, regex=False)
-                | filtered_df["full_name"].astype(str).str.lower().str.contains(q, regex=False)
-            ]
+        return
 
-        col_table, col_del = st.columns([2, 1], gap="medium")
+    filtered_df = emp_df.copy()
+    if search_query:
+        q = search_query.lower()
+        # regex=False: characters such as "(" or "*" are matched literally.
+        filtered_df = filtered_df[
+            filtered_df["employee_id"].astype(str).str.lower().str.contains(q, regex=False)
+            | filtered_df["full_name"].astype(str).str.lower().str.contains(q, regex=False)
+        ]
+    if category_filter and category_filter != CATEGORY_ALL:
+        filtered_df = filtered_df[filtered_df["category"] == category_filter]
 
-        with col_table:
-            st.subheader("Active Roster")
-            st.dataframe(
-                filtered_df,
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "employee_id": "Employee ID",
-                    "full_name": "Full Name",
-                    "created_at": "Enrolled On (UTC)",
-                },
-            )
+    st.subheader("Active Roster")
+    st.dataframe(
+        filtered_df,
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "employee_id": "Employee ID",
+            "full_name": "Full Name",
+            "category": "Category",
+            "email": "Email",
+            "contact_number": "Contact Number",
+            "created_at": "Enrolled On",
+            "updated_at": "Last Updated",
+        },
+    )
 
-        with col_del:
-            st.subheader("Deregister Employee")
-            st.caption("Permanently remove an employee profile and facial embedding from the system.")
+    emp_choices = _employee_choices(emp_df.to_dict("records"))
+    col_edit, col_del = st.columns([3, 2], gap="medium")
 
-            emp_choices = [
-                f"{row['employee_id']} — {row['full_name']}"
-                for _, row in emp_df.iterrows()
-            ]
-            selected_emp_del = st.selectbox("Select Employee to Deregister", options=emp_choices)
+    with col_edit:
+        st.subheader("Edit Employee Details")
+        edit_id = _choice_id(st.selectbox("Select Employee to Edit", options=emp_choices, key="edit_emp_select"))
+        current = db.get_employee(edit_id) if edit_id else None
+        if current:
+            with st.form(f"edit_employee_{edit_id}"):
+                new_name = st.text_input("Full Name", value=current["full_name"] or "")
+                category_index = (
+                    EMPLOYEE_CATEGORIES.index(current["category"])
+                    if current["category"] in EMPLOYEE_CATEGORIES else None
+                )
+                new_category = st.selectbox(
+                    "Category", EMPLOYEE_CATEGORIES, index=category_index, placeholder="Select a category",
+                )
+                new_email = st.text_input("Email (optional)", value=current["email"] or "")
+                new_contact = st.text_input("Contact Number (optional)", value=current["contact_number"] or "")
+                st.caption("The Employee ID cannot be changed. Saved changes are recorded in the Audit Log.")
+                saved = st.form_submit_button("Save Changes", type="primary", use_container_width=True)
 
-            if selected_emp_del:
-                del_id = selected_emp_del.split(" — ")[0]
-                # One confirmation per employee: a tick never carries over to the
-                # next person selected after a deletion.
-                confirm_key = f"confirm_emp_del_{del_id}"
-                confirm_del = st.checkbox(f"Confirm deletion of {del_id}", key=confirm_key)
-
-                if st.button("🗑️ Delete Employee", type="primary", disabled=not confirm_del,
-                             use_container_width=True, key="delete_employee"):
-                    success = db.delete_employee(del_id)
-                    st.session_state.pop(confirm_key, None)
-                    if success:
-                        st.toast(f"Deleted {del_id} from database!", icon="🗑️")
-                        st.success(f"Employee {del_id} removed. Active roster will auto-sync with the kiosk.")
+            if saved:
+                changes = {"full_name": new_name, "email": new_email, "contact_number": new_contact}
+                if new_category is not None:
+                    changes["category"] = new_category
+                try:
+                    diff = db.update_employee(edit_id, changes, actor=DASHBOARD_ACTOR)
+                    if diff:
+                        st.session_state["personnel_flash"] = (
+                            f"Saved {len(diff)} change(s) to {edit_id}: "
+                            + ", ".join(FIELD_LABELS[f] for f in diff) + "."
+                        )
                         st.rerun()
                     else:
-                        st.error(f"Failed to delete {del_id}. Record may have already been removed.")
+                        st.info("No changes to save.")
+                except (ValueError, KeyError) as e:
+                    st.error(f"Could not save: {e}")
+
+    with col_del:
+        st.subheader("Deregister Employee")
+        st.caption("Permanently remove an employee profile and facial embedding from the system.")
+
+        selected_emp_del = st.selectbox("Select Employee to Deregister", options=emp_choices)
+
+        if selected_emp_del:
+            del_id = _choice_id(selected_emp_del)
+            # One confirmation per employee: a tick never carries over to the
+            # next person selected after a deletion.
+            confirm_key = f"confirm_emp_del_{del_id}"
+            confirm_del = st.checkbox(f"Confirm deletion of {del_id}", key=confirm_key)
+
+            if st.button("🗑️ Delete Employee", type="primary", disabled=not confirm_del,
+                         use_container_width=True, key="delete_employee"):
+                success = db.delete_employee(del_id, actor=DASHBOARD_ACTOR)
+                st.session_state.pop(confirm_key, None)
+                if success:
+                    st.session_state["personnel_flash"] = (
+                        f"Employee {del_id} removed. Active roster will auto-sync with the kiosk."
+                    )
+                    st.rerun()
+                else:
+                    st.error(f"Failed to delete {del_id}. Record may have already been removed.")
+
+
+def _changes_table(requested, current):
+    rows = []
+    for field, new_value in requested.items():
+        rows.append({
+            "Field": FIELD_LABELS.get(field, field),
+            "Current": (current or {}).get(field) or "—",
+            "Requested": new_value or "—",
+        })
+    return pd.DataFrame(rows)
+
+
+def _summarize_changes(changes):
+    return "; ".join(f"{FIELD_LABELS.get(f, f)} → {v or '—'}" for f, v in changes.items())
+
+
+def render_tickets_view():
+    inject_custom_css()
+    _header(
+        "Tickets",
+        "Requests to change an employee's personal details. Approved changes are applied "
+        "automatically and recorded in the Audit Log.",
+    )
+    _show_flash("tickets_flash")
+
+    db = AttendanceDatabase()
+    tickets = db.list_tickets()
+    pending = [t for t in tickets if t["status"] == TICKET_PENDING]
+
+    m1, m2, m3 = st.columns(3)
+    with m1:
+        st.metric("Pending", len(pending), border=True)
+    with m2:
+        st.metric("Approved", sum(t["status"] == TICKET_APPROVED for t in tickets), border=True)
+    with m3:
+        st.metric("Rejected", sum(t["status"] == TICKET_REJECTED for t in tickets), border=True)
+
+    st.subheader("Pending Requests")
+    if not pending:
+        st.info("No pending requests.")
+    for ticket in pending:
+        tid = ticket["id"]
+        current = db.get_employee(ticket["employee_id"])
+        with st.container(border=True):
+            st.markdown(
+                f"**Ticket #{tid}** · {ticket['employee_id']} — {ticket.get('employee_name') or 'Unknown'}  \n"
+                f"Submitted {ticket['created_at']} by {ticket['submitted_by']}"
+            )
+            st.dataframe(_changes_table(ticket["requested_changes"], current), hide_index=True,
+                         use_container_width=True)
+            if ticket["reason"]:
+                st.caption(f"Reason: {ticket['reason']}")
+            note = st.text_input("Decision note (optional)", key=f"ticket_note_{tid}")
+            col_ok, col_no = st.columns(2)
+            with col_ok:
+                approve = st.button("Approve", key=f"ticket_approve_{tid}", type="primary", use_container_width=True)
+            with col_no:
+                reject = st.button("Reject", key=f"ticket_reject_{tid}", use_container_width=True)
+            try:
+                if approve:
+                    diff = db.approve_ticket(tid, actor=DASHBOARD_ACTOR, note=note)
+                    st.session_state["tickets_flash"] = (
+                        f"Ticket #{tid} approved; {len(diff)} change(s) applied to {ticket['employee_id']}."
+                    )
+                    st.rerun()
+                elif reject:
+                    db.reject_ticket(tid, actor=DASHBOARD_ACTOR, note=note)
+                    st.session_state["tickets_flash"] = f"Ticket #{tid} rejected; no details were changed."
+                    st.rerun()
+            except (ValueError, KeyError) as e:
+                st.error(f"Ticket #{tid}: {e}")
+
+    with st.expander("Log a change request on behalf of an employee"):
+        st.caption(
+            "Until the employee portal is available, requests received in person or by email "
+            "can be logged here. They still need approval above."
+        )
+        employees = db.list_employees()
+        if not employees:
+            st.info("No employees are enrolled yet.")
+        else:
+            req_id = _choice_id(st.selectbox("Employee", _employee_choices(employees), key="new_ticket_employee"))
+            current = db.get_employee(req_id) if req_id else None
+            if current:
+                with st.form(f"new_ticket_{req_id}", clear_on_submit=True):
+                    req_name = st.text_input("Full Name", value=current["full_name"] or "")
+                    category_index = (
+                        EMPLOYEE_CATEGORIES.index(current["category"])
+                        if current["category"] in EMPLOYEE_CATEGORIES else None
+                    )
+                    req_category = st.selectbox(
+                        "Category", EMPLOYEE_CATEGORIES, index=category_index, placeholder="Select a category",
+                    )
+                    req_email = st.text_input("Email (optional)", value=current["email"] or "")
+                    req_contact = st.text_input("Contact Number (optional)", value=current["contact_number"] or "")
+                    req_reason = st.text_area("Reason for the change")
+                    submitted = st.form_submit_button("Submit Request")
+                if submitted:
+                    requested = {"full_name": req_name, "email": req_email, "contact_number": req_contact}
+                    if req_category is not None:
+                        requested["category"] = req_category
+                    try:
+                        new_id = db.create_ticket(
+                            req_id, requested, reason=req_reason,
+                            submitted_by=f"{DASHBOARD_ACTOR}, on behalf of {req_id}",
+                        )
+                        st.session_state["tickets_flash"] = f"Ticket #{new_id} created and waiting for approval."
+                        st.rerun()
+                    except (ValueError, KeyError) as e:
+                        st.error(f"Could not create the request: {e}")
+
+    st.subheader("History")
+    resolved = [t for t in tickets if t["status"] != TICKET_PENDING]
+    if not resolved:
+        st.caption("No resolved tickets yet.")
+    else:
+        status_labels = {TICKET_APPROVED: "Approved", TICKET_REJECTED: "Rejected", TICKET_CANCELLED: "Cancelled"}
+        st.dataframe(
+            pd.DataFrame([{
+                "Ticket": f"#{t['id']}",
+                "Employee": f"{t['employee_id']} — {t.get('employee_name') or 'deleted'}",
+                "Requested": _summarize_changes(t["requested_changes"]),
+                "Status": status_labels.get(t["status"], t["status"]),
+                "Decided By": t["resolved_by"],
+                "Decided At": t["resolved_at"],
+                "Note": t["resolution_note"] or "",
+            } for t in resolved]),
+            hide_index=True,
+            use_container_width=True,
+        )
+
+
+def summarize_audit_details(action, details):
+    """Short, readable description of an audit entry (never contains face data)."""
+    if action == "EMPLOYEE_UPDATED":
+        parts = [
+            f"{FIELD_LABELS.get(f, f)}: {c.get('from') or '—'} → {c.get('to') or '—'}"
+            for f, c in details.get("changes", {}).items()
+        ]
+        suffix = f" (ticket #{details['ticket_id']})" if details.get("ticket_id") else ""
+        return "; ".join(parts) + suffix
+    if action in ("EMPLOYEE_ENROLLED", "EMPLOYEE_RE_ENROLLED"):
+        return "; ".join(f"{FIELD_LABELS.get(f, f)}: {v}" for f, v in details.items() if v)
+    if action == "EMPLOYEE_DELETED":
+        text = f"{details.get('full_name', '')} ({details.get('category') or 'no category'})"
+        if details.get("cancelled_tickets"):
+            text += f"; cancelled tickets {details['cancelled_tickets']}"
+        return text
+    if action == "TICKET_CREATED":
+        return f"{details.get('employee_id')}: {_summarize_changes(details.get('requested_changes', {}))}"
+    if action in ("TICKET_APPROVED", "TICKET_REJECTED"):
+        note = f" · note: {details['note']}" if details.get("note") else ""
+        return f"{details.get('employee_id')}{note}"
+    return ", ".join(f"{k.replace('_', ' ')}: {v}" for k, v in details.items())
+
+
+def render_audit_view():
+    inject_custom_css()
+    _header(
+        "Audit Log",
+        "Every change to employees, tickets and the database, newest first. Each entry is "
+        "cryptographically chained to the previous one, so later edits or deletions are detectable.",
+    )
+
+    db = AttendanceDatabase()
+    entries = db.list_audit_log()
+
+    col_count, col_verify = st.columns([1, 2])
+    with col_count:
+        st.metric("Audit entries", len(entries), border=True)
+    with col_verify:
+        st.write("")
+        if st.button("Verify integrity", icon=":material/verified_user:", use_container_width=True,
+                     key="verify_audit"):
+            intact, checked, broken = db.verify_audit_chain()
+            if intact:
+                st.success(f"Audit log intact: all {checked} entries verified.")
+            else:
+                st.error(
+                    f"Audit log has been altered: the chain breaks at entry #{broken}. "
+                    "Entries from that point on cannot be trusted."
+                )
+
+    if not entries:
+        st.info("No audited changes yet.")
+        return
+
+    col_action, col_search = st.columns(2)
+    with col_action:
+        actions = sorted({e["action"] for e in entries})
+        action_filter = st.selectbox(
+            "Action", ["All actions", *actions],
+            format_func=lambda a: AUDIT_ACTION_LABELS.get(a, a), key="audit_action",
+        )
+    with col_search:
+        search = st.text_input("Search", placeholder="Employee ID, ticket or actor", key="audit_search")
+
+    rows = []
+    for entry in entries:
+        if action_filter != "All actions" and entry["action"] != action_filter:
+            continue
+        summary = summarize_audit_details(entry["action"], entry["details"])
+        haystack = f"{entry['target']} {entry['actor']} {summary}".lower()
+        if search and search.strip().lower() not in haystack:
+            continue
+        rows.append({
+            "When": entry["at"],
+            "Who": entry["actor"],
+            "Action": AUDIT_ACTION_LABELS.get(entry["action"], entry["action"]),
+            "Target": entry["target"],
+            "Details": summary,
+        })
+    st.caption(f"Showing {len(rows)} of {len(entries)} entries.")
+    st.dataframe(pd.DataFrame(rows, columns=["When", "Who", "Action", "Target", "Details"]),
+                 hide_index=True, use_container_width=True)
 
 
 def render_export_view():
     inject_custom_css()
-
-    st.markdown("""
-        <div class="dashboard-header purple">
-            <h2>Data Export Hub</h2>
-            <p>Automate CSV data exports for payroll processing and system auditing.</p>
-        </div>
-    """, unsafe_allow_html=True)
+    _header(
+        "Data Export Hub",
+        "Automate CSV data exports for payroll processing and system auditing.",
+    )
 
     df = export_utils.fetch_attendance_logs()
     has_records = not df.empty
@@ -305,7 +685,12 @@ def render_export_view():
                 emp_options.append(label)
         selected_emp = st.selectbox("Select Employee", options=emp_options, disabled=not has_records)
 
-        # 2. Date Range filter: defaults to every recorded date, so an export
+        # 2. Category filter
+        selected_category = st.selectbox(
+            "Category", options=CATEGORY_FILTER_OPTIONS, disabled=not has_records, key="export_category"
+        )
+
+        # 3. Date Range filter: defaults to every recorded date, so an export
         #    never silently covers only today.
         today = datetime.now().date()
         default_range = (today, today)
@@ -315,7 +700,7 @@ def render_export_view():
                 default_range = (recorded.min().date(), recorded.max().date())
         date_selection = st.date_input("Select Date Range", value=default_range, disabled=not has_records)
 
-        # 3. Status filter (Payroll vs Audit)
+        # 4. Status filter (Payroll vs Audit)
         payroll_only = st.checkbox(
             "Payroll-ready only (exclude blocked attempts)",
             value=False,
@@ -332,6 +717,10 @@ def render_export_view():
             if selected_emp != "All Personnel":
                 target_id = selected_emp.split(" — ")[0]
                 filtered_export_df = filtered_export_df[filtered_export_df["employee_id"] == target_id]
+
+            # Category filter
+            if selected_category and selected_category != CATEGORY_ALL and "category" in filtered_export_df.columns:
+                filtered_export_df = filtered_export_df[filtered_export_df["category"] == selected_category]
 
             # Date filter (handles single date or range tuple)
             if isinstance(date_selection, (list, tuple)) and len(date_selection) == 2:

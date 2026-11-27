@@ -73,6 +73,14 @@ def main():
             "func": ui_views.render_manage_personnel_view,
             "icon": ":material/badge:"
         },
+        "Tickets": {
+            "func": ui_views.render_tickets_view,
+            "icon": ":material/confirmation_number:"
+        },
+        "Audit Log": {
+            "func": ui_views.render_audit_view,
+            "icon": ":material/history:"
+        },
         "Export Payroll Data": {
             "func": ui_views.render_export_view, 
             "icon": ":material/folder_zip:"
@@ -84,12 +92,17 @@ def main():
 
     st.sidebar.markdown("<p style='color: inherit; opacity: 0.7; font-size: 0.9rem; margin-bottom: 5px;'>Navigation</p>", unsafe_allow_html=True)
 
+    # Pending ticket count shown next to the Tickets button.
+    pending_tickets = len(AttendanceDatabase().list_tickets(status="PENDING"))
+
     # 2. Apply the 'icon' parameter directly to the buttons
     for view_name, config in menu_options.items():
         is_active = (st.session_state.current_view == view_name)
         button_type = "primary" if is_active else "secondary"
-        
-        if st.sidebar.button(view_name, icon=config["icon"], type=button_type, use_container_width=True):
+        label = f"{view_name} ({pending_tickets})" if view_name == "Tickets" and pending_tickets else view_name
+
+        if st.sidebar.button(label, icon=config["icon"], type=button_type, use_container_width=True,
+                             key=f"nav_{view_name}"):
             st.session_state.current_view = view_name
             st.rerun()
 
@@ -101,13 +114,13 @@ def main():
         # You can add Material Icons to the testing buttons as well!
         if st.button("Clear Logs Only", icon=":material/delete_sweep:", use_container_width=True):
             db = AttendanceDatabase()
-            db.reset_database(clear_employees=False, clear_logs=True)
+            db.reset_database(clear_employees=False, clear_logs=True, actor=ui_views.DASHBOARD_ACTOR)
             st.success("Attendance logs cleared!")
             st.rerun()
 
         if st.button("Reset Everything", type="primary", icon=":material/warning:", use_container_width=True, key="reset_everything"):
             db = AttendanceDatabase()
-            db.reset_database(clear_employees=True, clear_logs=True)
+            db.reset_database(clear_employees=True, clear_logs=True, actor=ui_views.DASHBOARD_ACTOR)
             st.warning("Database completely reset!")
             st.rerun()
 

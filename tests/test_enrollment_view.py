@@ -59,7 +59,10 @@ class EnrollmentHarness:
         st.columns.side_effect = lambda spec, **kw: [
             mock.MagicMock() for _ in range(spec if isinstance(spec, int) else len(spec))
         ]
-        st.text_input.side_effect = lambda label, **kw: {"Employee ID": EMP_ID, "Full Name": EMP_NAME}[label]
+        st.text_input.side_effect = lambda label, **kw: {"Employee ID": EMP_ID, "Full Name": EMP_NAME}.get(label, "")
+        # Category: first option (Faculty Member); "replace existing" left unticked.
+        st.selectbox.side_effect = lambda label, options=None, *a, **k: options[0]
+        st.checkbox.return_value = False
         st.form_submit_button.return_value = True
         camera_image = mock.Mock()
         camera_image.read.return_value = b"synthetic-image-bytes"
