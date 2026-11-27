@@ -97,6 +97,7 @@ def clear_test_data(db: AttendanceDatabase, actor: str = SYSTEM_ACTOR) -> Dict[s
         for key, sql in (
             ("logs_removed", "DELETE FROM logs WHERE employee_id GLOB ?;"),
             ("tickets_removed", "DELETE FROM tickets WHERE employee_id GLOB ?;"),
+            ("portal_accounts_removed", "DELETE FROM portal_accounts WHERE employee_id GLOB ?;"),
             ("schedule_blocks_removed",
              f"DELETE FROM schedule_blocks WHERE owner_type = '{schedule_rules.OWNER_EMPLOYEE}' AND owner_id GLOB ?;"),
             ("alert_acks_removed", "DELETE FROM alert_acks WHERE alert_key GLOB ?;"),

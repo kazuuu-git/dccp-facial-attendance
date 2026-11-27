@@ -284,6 +284,26 @@ class AttendanceDatabase:
                 """
             )
 
+            # 6. Employee portal accounts (see src/database/portal_accounts.py).
+            #    Only a salted password hash is stored, never the password.
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS portal_accounts (
+                    employee_id TEXT PRIMARY KEY,
+                    password_hash TEXT NOT NULL,
+                    must_change INTEGER NOT NULL DEFAULT 1,
+                    temp_expires_at TEXT,
+                    failed_attempts INTEGER NOT NULL DEFAULT 0,
+                    locked_until TEXT,
+                    disabled INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    password_changed_at TEXT,
+                    last_login_at TEXT
+                );
+                """
+            )
+
     # ------------------------------------------------------------------ audit
 
     @staticmethod
@@ -516,6 +536,7 @@ class AttendanceDatabase:
             if row is None:
                 return False
             cursor.execute("DELETE FROM employees WHERE employee_id = ?;", (employee_id,))
+            cursor.execute("DELETE FROM portal_accounts WHERE employee_id = ?;", (employee_id,))
             cursor.execute("DELETE FROM schedule_blocks WHERE owner_type = ? AND owner_id = ?;",
                            (schedule_rules.OWNER_EMPLOYEE, employee_id))
             pending = [r[0] for r in cursor.execute(
@@ -1033,6 +1054,7 @@ class AttendanceDatabase:
                 counts["employees_removed"] = cursor.execute("SELECT COUNT(*) FROM employees;").fetchone()[0]
                 counts["tickets_removed"] = cursor.execute("SELECT COUNT(*) FROM tickets;").fetchone()[0]
                 cursor.execute("DELETE FROM employees;")
+                cursor.execute("DELETE FROM portal_accounts;")
                 cursor.execute("DELETE FROM tickets;")
                 cursor.execute("DELETE FROM schedule_blocks WHERE owner_type = ?;", (schedule_rules.OWNER_EMPLOYEE,))
                 print("[DB] Cleared all enrolled employee profiles.")

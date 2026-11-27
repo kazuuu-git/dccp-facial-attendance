@@ -18,7 +18,7 @@ from src.database.db_manager import (
     TICKET_REJECTED,
     AttendanceDatabase,
 )
-from src.database import schedule_rules
+from src.database import portal_accounts, schedule_rules
 from src.liveness.anti_spoof import PassiveLivenessEngine
 from src.recognition.matcher import FaceRecognitionEngine
 
@@ -58,6 +58,12 @@ AUDIT_ACTION_LABELS = {
     "SCHEDULE_TEMPLATE_UPDATED": "Category schedule template saved",
     "TEST_DATA_LOADED": "Test data loaded",
     "TEST_DATA_CLEARED": "Test data cleared",
+    "PORTAL_ACCOUNT_CREATED": "Portal account created",
+    "PORTAL_PASSWORD_RESET": "Portal password reset",
+    "PORTAL_ACCOUNT_DISABLED": "Portal account disabled",
+    "PORTAL_ACCOUNT_ENABLED": "Portal account enabled",
+    "PORTAL_ACCOUNT_LOCKED": "Portal account locked (wrong passwords)",
+    "PORTAL_PASSWORD_CHANGED": "Portal password changed by employee",
 }
 
 
@@ -376,6 +382,65 @@ def render_enrollment_view():
                     st.error(f"Enrollment failed: {e}")
 
 
+def _render_portal_account(accounts, emp_id):
+    """Portal account status and HR actions for one employee (Manage Personnel)."""
+    st.subheader("Employee Portal Account")
+    shown = st.session_state.get("portal_temp_password")
+    if shown and shown[0] == emp_id:
+        st.session_state.pop("portal_temp_password", None)
+        st.success(f"Temporary password for {emp_id} (shown only once):")
+        st.code(shown[1], language=None)
+        st.caption(f"Give it to the employee in person. It expires on {shown[2]}, and they must choose their "
+                   "own password at the first login. It is not stored and cannot be shown again; use Reset "
+                   "password if it is lost.")
+
+    account = accounts.get(emp_id)
+    state = portal_accounts.account_state(account)
+    if account is None:
+        st.caption("This employee has no portal account yet. The portal lets them see their own attendance, "
+                   "schedule and Daily Time Record, and request changes to their details.")
+        if st.button("Create portal account", type="primary", key=f"portal_create_{emp_id}"):
+            _run_account_action(lambda: accounts.create(emp_id, actor=DASHBOARD_ACTOR), emp_id, accounts)
+        return
+
+    details = [f"Status: **{state}**"]
+    if state == portal_accounts.STATE_TEMP and account.get("temp_expires_at"):
+        details.append(f"temporary password expires {account['temp_expires_at']}")
+    if state == portal_accounts.STATE_LOCKED:
+        details.append(f"locked until {account['locked_until']} after repeated wrong passwords")
+    details.append(f"last login: {account.get('last_login_at') or 'never'}")
+    st.markdown(" · ".join(details))
+
+    col_reset, col_toggle = st.columns(2)
+    with col_reset:
+        if st.button("Reset password", key=f"portal_reset_{emp_id}", use_container_width=True,
+                     help="Makes a new temporary password and unlocks the account."):
+            _run_account_action(lambda: accounts.reset_password(emp_id, actor=DASHBOARD_ACTOR), emp_id, accounts)
+    with col_toggle:
+        disabled = bool(account["disabled"])
+        if st.button("Enable account" if disabled else "Disable account", key=f"portal_toggle_{emp_id}",
+                     use_container_width=True,
+                     help="A disabled account cannot sign in. Attendance and scanning are not affected."):
+            try:
+                accounts.set_disabled(emp_id, not disabled, actor=DASHBOARD_ACTOR)
+                st.session_state["personnel_flash"] = (
+                    f"Portal account for {emp_id} {'enabled' if disabled else 'disabled'}.")
+                st.rerun()
+            except KeyError as e:
+                st.error(str(e))
+
+
+def _run_account_action(action, emp_id, accounts):
+    try:
+        temp = action()
+    except (ValueError, KeyError) as e:
+        st.error(str(e))
+        return
+    expires = (accounts.get(emp_id) or {}).get("temp_expires_at", "")
+    st.session_state["portal_temp_password"] = (emp_id, temp, expires)
+    st.rerun()
+
+
 def render_manage_personnel_view():
     inject_custom_css()
     _header(
@@ -415,6 +480,11 @@ def render_manage_personnel_view():
     if category_filter and category_filter != CATEGORY_ALL:
         filtered_df = filtered_df[filtered_df["category"] == category_filter]
 
+    accounts = portal_accounts.PortalAccounts(db)
+    account_states = accounts.states()
+    filtered_df = filtered_df.assign(
+        portal=filtered_df["employee_id"].map(lambda e: account_states.get(e, portal_accounts.STATE_NONE)))
+
     st.subheader("Active Roster")
     st.dataframe(
         filtered_df,
@@ -428,6 +498,7 @@ def render_manage_personnel_view():
             "contact_number": "Contact Number",
             "created_at": "Enrolled On",
             "updated_at": "Last Updated",
+            "portal": "Portal Account",
         },
     )
 
@@ -469,6 +540,8 @@ def render_manage_personnel_view():
                         st.info("No changes to save.")
                 except (ValueError, KeyError) as e:
                     st.error(f"Could not save: {e}")
+
+            _render_portal_account(accounts, edit_id)
 
     with col_del:
         st.subheader("Deregister Employee")
