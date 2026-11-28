@@ -307,7 +307,7 @@ def compliance_summary(compliance: pd.DataFrame) -> pd.DataFrame:
 def daily_time_record(sessions: pd.DataFrame, compliance: pd.DataFrame, employee_id: str,
                       year: int, month: int) -> pd.DataFrame:
     """
-    Daily Time Record in the layout of CSC Form 48: for each day of the month,
+    Monthly Daily Time Record: for each day of the month,
     AM arrival/departure, PM arrival/departure, and undertime (tardiness plus
     early departure, from the schedule) in hours and minutes.
     """

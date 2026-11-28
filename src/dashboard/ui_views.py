@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from src.dashboard import analytics, export_utils
+from src.dashboard import analytics, export_utils, predictive
 from src.dashboard.dtr_calendar import month_calendar_html
 from src.dashboard.schedule_calendar import week_calendar_html
 from src.database.db_manager import (
@@ -1091,7 +1091,7 @@ def render_dtr_view():
     inject_custom_css()
     _header(
         "Daily Time Record",
-        "Monthly time record per employee (CSC Form 48).",
+        "Monthly time record per employee.",
         group="Records",
     )
     employees = export_utils.fetch_enrolled_employees()
@@ -1142,7 +1142,7 @@ def render_dtr_view():
     st.caption("Colours compare each day's scans with that day's schedule (own schedule, or the category "
                "template). Hover over a day for each class or work block and the in/out times.")
 
-    _section("Daily Time Record (CSC Form 48)")
+    _section("Daily Time Record")
     st.caption(f"Total undertime this month: {int(total_minutes // 60)} h {int(round(total_minutes % 60))} min. "
                "AM = sessions starting before 12:00 noon; PM = from 12:00 noon. Times are 12-hour.")
     st.dataframe(dtr, hide_index=True, use_container_width=True)
@@ -1189,18 +1189,49 @@ def _fmt(value, unit="", digits=1):
     return "—" if value is None else f"{value:.{digits}f}{unit}"
 
 
-def _bar(df, x, y, x_title=None, y_title=None, x_type="N", color=None, stack_field=None):
+RESULT_COLOR_DOMAIN = ["On time", "Late", "Undertime", "Missing time-out", "Absent"]
+RESULT_COLOR_RANGE = ["#16a34a", "#d97706", "#9333ea", "#2563eb", "#dc2626"]
+
+
+def _bar(df, x, y, x_title=None, y_title=None, x_type="N", color=None, stack_field=None,
+         color_domain=None, color_range=None):
     import altair as alt
 
+    is_discrete = x_type in ("N", "O")
+    n_bars = int(df[x].nunique()) if is_discrete and x in df.columns and not df.empty else 0
+    x_axis = (
+        alt.Axis(labelAngle=0, labelLimit=180, labelOverlap=False, labelPadding=8)
+        if is_discrete else alt.Axis()
+    )
+    x_scale = alt.Scale(paddingInner=0.35, paddingOuter=0.25) if is_discrete else alt.Undefined
+
     enc = {
-        "x": alt.X(f"{x}:{x_type}", title=x_title, sort=None),
+        "x": alt.X(f"{x}:{x_type}", title=x_title, sort=None, axis=x_axis, scale=x_scale),
         "y": alt.Y(f"{y}:Q", title=y_title or y),
-        "tooltip": [x, y] + ([stack_field] if stack_field else []),
+        "tooltip": [x, y] + ([stack_field] if stack_field and stack_field != x else []),
     }
     if stack_field:
-        enc["color"] = alt.Color(f"{stack_field}:N", legend=alt.Legend(orient="bottom"))
-    mark = alt.Chart(df).mark_bar(color=color) if color else alt.Chart(df).mark_bar()
-    return mark.encode(**enc).properties(height=260)
+        if color_domain and color_range:
+            scale = alt.Scale(domain=color_domain, range=color_range)
+        elif stack_field == "Result":
+            present = [r for r in RESULT_COLOR_DOMAIN if stack_field in df.columns and r in set(df[stack_field])]
+            palette = [RESULT_COLOR_RANGE[RESULT_COLOR_DOMAIN.index(r)] for r in present]
+            scale = alt.Scale(domain=present, range=palette) if present else alt.Undefined
+        else:
+            scale = alt.Undefined
+        enc["color"] = alt.Color(
+            f"{stack_field}:N",
+            scale=scale,
+            legend=alt.Legend(orient="bottom", title=None),
+        )
+
+    # Keep bars proportionate on wide monitors when there are only a few categories
+    bar_kwargs = {"cornerRadiusTopLeft": 4, "cornerRadiusTopRight": 4}
+    if is_discrete and 0 < n_bars <= 8:
+        bar_kwargs["size"] = 68 if n_bars <= 4 else 48
+    if color and not stack_field:
+        bar_kwargs["color"] = color
+    return alt.Chart(df).mark_bar(**bar_kwargs).encode(**enc).properties(height=300)
 
 
 def _heatmap_chart(heat):
@@ -1315,8 +1346,8 @@ def render_analytics_view():
                   delta=_delta(period["undertime_hours"], prev["undertime_hours"], " h"), delta_color="inverse",
                   help="Total time employees left scheduled blocks early.")
 
-    tab_att, tab_punct, tab_emp, tab_hours, tab_sec, tab_follow = st.tabs(
-        ["Attendance", "Schedule compliance", "Employees", "Hours worked", "Security", "Follow-up"]
+    tab_att, tab_punct, tab_emp, tab_hours, tab_sec, tab_follow, tab_pred = st.tabs(
+        ["Attendance", "Schedule compliance", "Employees", "Hours worked", "Security", "Follow-up", "Predictive"]
     )
 
     with tab_att:
@@ -1481,6 +1512,129 @@ def render_analytics_view():
         _section("Missing time-outs")
         st.caption("Past days where someone timed in but never timed out.")
         st.dataframe(analytics.missing_time_outs(in_range, today), hide_index=True, use_container_width=True)
+
+    with tab_pred:
+        hist_start = min(start, today - timedelta(days=59))
+        hist_compliance = (
+            compliance
+            if hist_start == start and end >= today
+            else analytics.schedule_compliance(
+                sessions, enrolled, schedule_rows, hist_start, today, grace_minutes=int(grace),
+            )
+        )
+        model_info = predictive.fit_lateness_model(hist_compliance)
+        retention_df = predictive.retention_risk_table(hist_compliance, enrolled)
+        upcoming_df = (
+            predictive.predict_upcoming_lateness(
+                model_info, hist_compliance, enrolled, schedule_rows, from_date=today, horizon_days=7,
+            )
+            if model_info["trained"] else pd.DataFrame(columns=predictive.UPCOMING_COLUMNS)
+        )
+
+        flagged_staff = (
+            int(retention_df["Priority"].isin([predictive.RISK_HIGH, predictive.RISK_MODERATE]).sum())
+            if not retention_df.empty else 0
+        )
+
+        if model_info["trained"]:
+            m = model_info["metrics"]
+            likely_late_count = (
+                int((upcoming_df["Chance of arriving late"] >= 50.0).sum())
+                if not upcoming_df.empty else 0
+            )
+            m1, m2, m3, m4 = st.columns(4)
+            with m1:
+                st.metric("Past shifts reviewed", model_info["sample_size"], border=True,
+                          help="Completed classes and work shifts used to learn attendance habits.")
+            with m2:
+                st.metric("Forecast accuracy", _fmt(m["accuracy_pct"], "%", 0), border=True,
+                          help=f"How often the forecast matched actual on-time vs. late arrivals ({m['evaluation']}).")
+            with m3:
+                st.metric("Likely late (next 7 days)", likely_late_count, border=True,
+                          help="Upcoming classes or shifts with at least a 50% chance of starting late.")
+            with m4:
+                st.metric("Staff needing check-in", flagged_staff, border=True,
+                          help="Employees rated Moderate or High priority on the attendance watchlist below.")
+
+        _section("Upcoming classes & shifts: chance of arriving late (next 7 days)", first=not model_info["trained"])
+        st.caption(
+            "Estimates how likely each upcoming class or shift is to start late, based on the employee's "
+            "past attendance habits, start time, and day of the week."
+        )
+        if not model_info["trained"]:
+            st.caption(model_info["reason"])
+        else:
+            if upcoming_df.empty:
+                st.caption("No upcoming scheduled classes or shifts in the next 7 days for the selected category.")
+            else:
+                st.dataframe(
+                    upcoming_df,
+                    hide_index=True,
+                    use_container_width=True,
+                    column_config={
+                        "Chance of arriving late": st.column_config.ProgressColumn(
+                            "Chance of arriving late", min_value=0, max_value=100, format="%.0f%%"
+                        ),
+                    },
+                )
+                st.download_button(
+                    "Download lateness forecast (CSV)",
+                    data=export_utils.convert_df_to_csv(upcoming_df),
+                    file_name=f"lateness_forecast_{today:%Y%m%d}.csv",
+                    mime="text/csv",
+                    key="analytics_lateness_forecast_csv",
+                )
+
+            _section("What makes late arrivals more likely")
+            st.caption(
+                "Shows which factors matter most across past shifts. Amber bars mean a higher chance of "
+                "arriving late; green bars mean people are more likely to arrive on time."
+            )
+            drivers_df = model_info["drivers"]
+            st.altair_chart(
+                _bar(
+                    drivers_df,
+                    "Factor",
+                    "Influence %",
+                    x_title=None,
+                    y_title="Share of influence (%)",
+                    stack_field="Effect",
+                    color_domain=[
+                        predictive.EFFECT_INCREASES,
+                        predictive.EFFECT_REDUCES,
+                        predictive.EFFECT_NEUTRAL,
+                    ],
+                    color_range=["#d97706", "#16a34a", "#64748b"],
+                ),
+                use_container_width=True,
+            )
+            st.dataframe(drivers_df, hide_index=True, use_container_width=True)
+
+        _section("Employees who may need a check-in")
+        st.caption(
+            "Highlights staff with missed shifts, frequent late arrivals, or a slipping recent pattern so HR "
+            "can check in early. Based on attendance habits only (not resignation records)."
+        )
+        if retention_df.empty:
+            st.caption("No enrolled employees in the selected category.")
+        else:
+            st.dataframe(
+                retention_df,
+                hide_index=True,
+                use_container_width=True,
+                column_config={
+                    "Attention score": st.column_config.ProgressColumn(
+                        "Attention score", min_value=0, max_value=100, format="%.0f / 100"
+                    ),
+                },
+            )
+            st.download_button(
+                "Download retention-risk watchlist (CSV)",
+                data=export_utils.convert_df_to_csv(retention_df),
+                file_name=f"retention_risk_watchlist_{today:%Y%m%d}.csv",
+                mime="text/csv",
+                key="analytics_retention_risk_csv",
+            )
 
 
 def render_export_view():
