@@ -275,7 +275,7 @@ class TestNormalModeParity(unittest.TestCase):
     def test_quick_enroll_still_requires_liveness(self):
         h = Harness(keys=[ord("e"), ord("q")], enroll_liveness=(True, 0.9))
         h.run(diagnostics=False, process_interval=float("inf"))
-        h.db.enroll_employee.assert_called_once_with("DCCP-KARL-001", "Karl Stephen V. Zubiri", EMB)
+        h.db.enroll_employee.assert_called_once_with("TEST-QUICK-01", "Quick Test User", EMB)
 
         h = Harness(keys=[ord("e"), ord("q")], enroll_liveness=(False, 0.1))
         h.run(diagnostics=False, process_interval=float("inf"))

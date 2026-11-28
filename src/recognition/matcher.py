@@ -1,6 +1,5 @@
 """
 Milestone 1: Core Facial Recognition & Enrollment Engine
-Owner: Karl Stephen V. Zubiri
 
 Can be imported by the main pipeline OR run directly (`python -m src.recognition.matcher`)
 to test face enrollment and cosine similarity matching independently before database/liveness modules are merged.
@@ -160,7 +159,7 @@ if __name__ == "__main__":
     cap = cv2.VideoCapture(0)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-    print("[CONTROLS] Press 'e' to enroll your face as DCCP-KARL-001 | Press 'q' to quit.")
+    print("[CONTROLS] Press 'e' to enroll your face as TEST-QUICK-01 | Press 'q' to quit.")
 
     PROCESS_INTERVAL = 0.25  # seconds between recognitions
     last_proc = 0.0
@@ -200,8 +199,8 @@ if __name__ == "__main__":
             res = engine.extract_embedding(frame)
             if res is not None:
                 emb, _ = res
-                in_memory_db["DCCP-KARL-001"] = emb
-                print("[SUCCESS] Enrolled DCCP-KARL-001 into test memory!")
+                in_memory_db["TEST-QUICK-01"] = emb
+                print("[SUCCESS] Enrolled TEST-QUICK-01 into test memory!")
             else:
                 print("[WARNING] No face detected to enroll.")
         elif key == ord("q"):

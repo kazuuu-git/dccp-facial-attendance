@@ -1,6 +1,5 @@
 """
 Milestone 3: Live Camera Attendance Scanner Pipeline
-Owner: Karl Stephen V. Zubiri
 
 Integrates:
   - Face recognition via InsightFace (src/recognition/matcher.py)
@@ -35,6 +34,8 @@ EMPLOYEE_LOCKOUT_SECONDS = float(os.getenv("DCCP_EMPLOYEE_LOCKOUT", "60.0"))
 SPOOF_COOLDOWN_SECONDS = float(os.getenv("DCCP_SPOOF_COOLDOWN", "4.0"))
 
 READY_BANNER = "Ready: Look at camera (Press 'e' to test-enroll)"
+QUICK_ENROLL_ID = "TEST-QUICK-01"
+QUICK_ENROLL_NAME = "Quick Test User"
 GREY = (200, 200, 200)
 ORANGE = (0, 165, 255)
 
@@ -470,15 +471,15 @@ def run_attendance_scanner(
                         print("[SECURITY ALERT] Quick-enroll rejected: liveness check failed.")
                         status_banner, banner_color = f"Enrollment {BLOCKED_BANNER}", RED
                     else:
-                        enrolled_db["DCCP-KARL-001"] = emb
-                        id_to_name["DCCP-KARL-001"] = "Karl Stephen V. Zubiri"
+                        enrolled_db[QUICK_ENROLL_ID] = emb
+                        id_to_name[QUICK_ENROLL_ID] = QUICK_ENROLL_NAME
                         try:
-                            db.enroll_employee("DCCP-KARL-001", "Karl Stephen V. Zubiri", emb)
-                            print("[INFO] Enrolled DCCP-KARL-001 and persisted to database!")
-                            status_banner, banner_color = "Enrolled DCCP-KARL-001 (Saved to DB)!", (0, 200, 0)
+                            db.enroll_employee(QUICK_ENROLL_ID, QUICK_ENROLL_NAME, emb)
+                            print(f"[INFO] Enrolled {QUICK_ENROLL_ID} and persisted to database!")
+                            status_banner, banner_color = f"Enrolled {QUICK_ENROLL_ID} (Saved to DB)!", (0, 200, 0)
                         except Exception as err:
                             print(f"[WARN] In-memory enroll succeeded, DB save failed: {err}")
-                            status_banner, banner_color = "Enrolled DCCP-KARL-001 (Session Only)!", (0, 200, 0)
+                            status_banner, banner_color = f"Enrolled {QUICK_ENROLL_ID} (Session Only)!", (0, 200, 0)
             elif key == ord("q"):
                 break
     finally:
