@@ -6,8 +6,17 @@
   <meta name="color-scheme" content="{{ theme if theme in ('light', 'dark') else 'light dark' }}">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0e1117" media="(prefers-color-scheme: dark)">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="DCCP Portal">
   <title>{% block title %}DCCP Employee Portal{% endblock %}</title>
-  <link rel="stylesheet" href="/static/portal.css?v=5">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="/icon-192.png" sizes="192x192" type="image/png">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="stylesheet" href="/static/portal.css?v=6">
+  <script src="/static/pwa.js" defer></script>
 </head>
 <body class="{% if tab %}has-nav{% else %}no-nav{% endif %}">
   {% if tab %}

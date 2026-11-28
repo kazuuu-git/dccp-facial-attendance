@@ -209,7 +209,68 @@ class TestSessionsAndSecurity(PortalCase):
         self.assertEqual(headers["x-frame-options"], "DENY")
         self.assertEqual(headers["x-content-type-options"], "nosniff")
         self.assertIn("default-src 'self'", headers["content-security-policy"])
+        self.assertIn("manifest-src 'self'", headers["content-security-policy"])
+        self.assertIn("worker-src 'self'", headers["content-security-policy"])
         self.assertEqual(headers["cache-control"], "no-store")
+
+
+class TestPWA(PortalCase):
+    def test_manifest_and_html_tags(self):
+        import json
+
+        status, headers, body = self.browser.get("/manifest.webmanifest")
+        headers = {k.lower(): v for k, v in headers.items()}
+        self.assertEqual(status, 200)
+        self.assertIn("application/manifest+json", headers["content-type"])
+        manifest = json.loads(body)
+        self.assertEqual(manifest["display"], "standalone")
+        self.assertEqual(manifest["start_url"], "/home")
+        self.assertEqual(manifest["scope"], "/")
+        sizes = {(i.get("sizes"), i.get("purpose")) for i in manifest["icons"]}
+        self.assertIn(("192x192", "any"), sizes)
+        self.assertIn(("512x512", "any"), sizes)
+        self.assertIn(("512x512", "maskable"), sizes)
+
+        _, _, login_html = self.browser.get("/login")
+        self.assertIn('rel="manifest" href="/manifest.webmanifest"', login_html)
+        self.assertIn('src="/static/pwa.js"', login_html)
+        self.assertIn('rel="apple-touch-icon" href="/apple-touch-icon.png"', login_html)
+
+    def test_service_worker_and_offline_fallback(self):
+        status, headers, sw = self.browser.get("/sw.js")
+        headers = {k.lower(): v for k, v in headers.items()}
+        self.assertEqual(status, 200)
+        self.assertIn("javascript", headers["content-type"])
+        self.assertEqual(headers["cache-control"], "no-cache")
+        self.assertEqual(headers["service-worker-allowed"], "/")
+        self.assertIn('"/offline"', sw)
+        # Never pre-cache authenticated employee routes
+        for private_route in ('"/home"', '"/attendance"', '"/profile"', '"/schedule"'):
+            self.assertNotIn(private_route, sw)
+
+        status_off, _, offline_html = self.browser.get("/offline")
+        self.assertEqual(status_off, 200)
+        self.assertIn("You're offline", offline_html)
+        self.assertNotIn("Alpha", offline_html)
+
+    def test_pwa_icons_are_valid_pngs_with_exact_dimensions(self):
+        import struct
+
+        expected = {
+            "/icon-192.png": (192, 192),
+            "/icon-512.png": (512, 512),
+            "/icon-maskable-512.png": (512, 512),
+            "/apple-touch-icon.png": (180, 180),
+        }
+        for path, dims in expected.items():
+            with urllib.request.urlopen(self.base + path, timeout=10) as resp:
+                self.assertEqual(resp.status, 200, path)
+                self.assertEqual(resp.headers.get_content_type(), "image/png", path)
+                raw = resp.read()
+            self.assertEqual(raw[:8], b"\x89PNG\r\n\x1a\n", path)
+            self.assertEqual(raw[12:16], b"IHDR", path)
+            w, h = struct.unpack(">II", raw[16:24])
+            self.assertEqual((w, h), dims, path)
 
 
 if __name__ == "__main__":

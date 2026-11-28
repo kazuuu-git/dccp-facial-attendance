@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Offline · DCCP Employee Portal{% endblock %}
+{% block content %}
+<div class="auth-card">
+  <div class="auth-brand">
+    <span class="mark">DCCP</span>
+    <h1>You're offline</h1>
+    <p class="muted">Connect to Wi-Fi or mobile data to view your live attendance, schedule and Daily Time Record.</p>
+  </div>
+  <section class="card center">
+    <p class="muted small mt-0">For your privacy, attendance records and personal details are never cached offline on this device.</p>
+    <a href="/home" class="btn">Try again</a>
+  </section>
+</div>
+{% endblock %}

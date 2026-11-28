@@ -79,6 +79,16 @@
   </div>
 </section>
 
+<section class="section" id="pwa-install-section" hidden>
+  <div class="section-title"><h2>App</h2></div>
+  <div class="card">
+    <p class="muted small mt-0">Open DCCP Portal directly from your phone's home screen.</p>
+    <button type="button" class="btn secondary mt-8" id="pwa-install-btn" hidden>Install app</button>
+    <p class="muted small mt-8" id="pwa-ios-hint" hidden>On iPhone or iPad: tap <strong>Share</strong>, then <strong>Add to Home Screen</strong>.</p>
+    <p class="muted small mt-8" id="pwa-installed-note" hidden>Installed on this device.</p>
+  </div>
+</section>
+
 <section class="section">
   <div class="section-title"><h2>Account</h2>{% if last_login %}<span class="muted">Last sign-in {{ last_login[:16] }}</span>{% endif %}</div>
   <div class="card rows">

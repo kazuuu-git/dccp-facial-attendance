@@ -26,7 +26,7 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import PlainTextResponse, RedirectResponse, Response
+from starlette.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
@@ -34,6 +34,7 @@ from starlette.templating import Jinja2Templates
 from src.dashboard import analytics
 from src.database import portal_accounts as pa
 from src.portal.data import MONTHS, EmployeeData
+from src.portal.icons import render_portal_icon_png
 from src.database.db_manager import AttendanceDatabase
 
 HERE = Path(__file__).resolve().parent
@@ -69,8 +70,17 @@ class SecurityHeaders(BaseHTTPMiddleware):
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
+            "manifest-src 'self'; worker-src 'self'; "
             "frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
-        if request.url.path not in ("/static/portal.css",):
+        path = request.url.path
+        if path == "/sw.js":
+            response.headers["Cache-Control"] = "no-cache"
+            response.headers["Service-Worker-Allowed"] = "/"
+        elif path.startswith("/static/") or path in (
+            "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png", "/apple-touch-icon.png"
+        ):
+            response.headers.setdefault("Cache-Control", "public, max-age=86400")
+        else:
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -311,6 +321,34 @@ async def appearance(request: Request):
     return response
 
 
+async def manifest(request: Request):
+    return FileResponse(HERE / "static" / "manifest.webmanifest", media_type="application/manifest+json")
+
+
+async def service_worker(request: Request):
+    return FileResponse(HERE / "static" / "sw.js", media_type="application/javascript")
+
+
+async def offline(request: Request):
+    return _page(request, "offline.html")
+
+
+async def icon_192(request: Request):
+    return Response(render_portal_icon_png(192, maskable=False), media_type="image/png")
+
+
+async def icon_512(request: Request):
+    return Response(render_portal_icon_png(512, maskable=False), media_type="image/png")
+
+
+async def icon_maskable_512(request: Request):
+    return Response(render_portal_icon_png(512, maskable=True), media_type="image/png")
+
+
+async def apple_touch_icon(request: Request):
+    return Response(render_portal_icon_png(180, maskable=True), media_type="image/png")
+
+
 def create_app(db_path: Optional[str] = None) -> Starlette:
     app = Starlette(
         routes=[
@@ -324,6 +362,13 @@ def create_app(db_path: Optional[str] = None) -> Starlette:
             Route("/schedule", schedule),
             Route("/profile", profile, methods=["GET", "POST"]),
             Route("/appearance", appearance, methods=["POST"]),
+            Route("/manifest.webmanifest", manifest),
+            Route("/sw.js", service_worker),
+            Route("/offline", offline),
+            Route("/icon-192.png", icon_192),
+            Route("/icon-512.png", icon_512),
+            Route("/icon-maskable-512.png", icon_maskable_512),
+            Route("/apple-touch-icon.png", apple_touch_icon),
             Mount("/static", StaticFiles(directory=str(HERE / "static")), name="static"),
         ],
         middleware=[Middleware(SecurityHeaders)],
