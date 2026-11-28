@@ -1,13 +1,72 @@
-from datetime import datetime
+import html
+import re
+from datetime import datetime, timedelta
 import cv2
 import numpy as np
 import pandas as pd
 import streamlit as st
 
-from src.dashboard import export_utils
-from src.database.db_manager import AttendanceDatabase
+from src.dashboard import analytics, export_utils
+from src.dashboard.dtr_calendar import month_calendar_html
+from src.dashboard.schedule_calendar import week_calendar_html
+from src.database.db_manager import (
+    ALERT_THRESHOLD,
+    ALERT_WINDOW_MINUTES,
+    EMPLOYEE_CATEGORIES,
+    TICKET_APPROVED,
+    TICKET_CANCELLED,
+    TICKET_PENDING,
+    TICKET_REJECTED,
+    AttendanceDatabase,
+)
+from src.database import portal_accounts, schedule_rules
 from src.liveness.anti_spoof import PassiveLivenessEngine
 from src.recognition.matcher import FaceRecognitionEngine
+
+# Recorded as "who" in the audit log for changes made from this dashboard.
+# Replace with the signed-in administrator once dashboard login exists.
+DASHBOARD_ACTOR = "Admin (dashboard)"
+
+# The attendance table refreshes itself this often (seconds).
+AUTO_REFRESH_SECONDS = 5
+
+FIELD_LABELS = {
+    "full_name": "Full name",
+    "category": "Category",
+    "email": "Email",
+    "contact_number": "Contact number",
+}
+
+CATEGORY_ALL = "All categories"
+CATEGORY_UNASSIGNED = "Unassigned"
+CATEGORY_NOT_ENROLLED = "Not Enrolled"
+CATEGORY_FILTER_OPTIONS = [CATEGORY_ALL, *EMPLOYEE_CATEGORIES, CATEGORY_UNASSIGNED, CATEGORY_NOT_ENROLLED]
+
+AUDIT_ACTION_LABELS = {
+    "EMPLOYEE_ENROLLED": "Employee enrolled",
+    "EMPLOYEE_RE_ENROLLED": "Employee re-enrolled (face replaced)",
+    "EMPLOYEE_UPDATED": "Employee details changed",
+    "EMPLOYEE_DELETED": "Employee deleted",
+    "TICKET_CREATED": "Ticket submitted",
+    "TICKET_APPROVED": "Ticket approved",
+    "TICKET_REJECTED": "Ticket rejected",
+    "LOGS_CLEARED": "Attendance logs cleared",
+    "EMPLOYEES_CLEARED": "All employees cleared",
+    "DATABASE_RESET": "Database reset",
+    "ALERT_ACKNOWLEDGED": "Security alert acknowledged",
+    "SCHEDULE_UPDATED": "Employee schedule saved",
+    "SCHEDULE_REMOVED": "Employee schedule removed",
+    "SCHEDULE_TEMPLATE_UPDATED": "Category schedule template saved",
+    "TEST_DATA_LOADED": "Test data loaded",
+    "TEST_DATA_CLEARED": "Test data cleared",
+    "PORTAL_ACCOUNT_CREATED": "Portal account created",
+    "PORTAL_PASSWORD_RESET": "Portal password reset",
+    "PORTAL_ACCOUNT_DISABLED": "Portal account disabled",
+    "PORTAL_ACCOUNT_ENABLED": "Portal account enabled",
+    "PORTAL_ACCOUNT_LOCKED": "Portal account locked (wrong passwords)",
+    "PORTAL_PASSWORD_CHANGED": "Portal password changed by employee",
+}
+
 
 def inject_custom_css():
     """Injects custom CSS to style the Streamlit interface cleanly."""
@@ -16,19 +75,78 @@ def inject_custom_css():
         /* Custom Header Banners: colours derive from the active theme's text
            colour (currentColor), so they follow light/dark switching. */
         .dashboard-header {
-            background: rgba(128, 128, 128, 0.06);
-            background: color-mix(in srgb, currentColor 4%, transparent);
-            border: 1px solid rgba(128, 128, 128, 0.2);
-            border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
-            border-left: 4px solid #2563eb;
-            padding: 16px 20px;
-            border-radius: 8px;
+            padding: 0 0 14px 0;
             margin-bottom: 20px;
+            border-bottom: 1px solid rgba(128, 128, 128, 0.25);
+            border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent);
         }
         .dashboard-header h2 { margin: 0; padding: 0; color: inherit; font-size: 1.4rem; font-weight: 600; }
         .dashboard-header p { margin: 4px 0 0 0; color: inherit; opacity: 0.72; font-size: 0.9rem; }
+        /* Page title with its sidebar group: clearly the largest text on the
+           page; sections below use the smaller .section-head. */
+        .dashboard-header .eyebrow { margin: 0 0 4px 0; font-size: 0.72rem; font-weight: 600;
+            letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.55; }
+        .dashboard-header.large h2 { font-size: 1.9rem; font-weight: 700; letter-spacing: -0.015em; line-height: 1.2; }
+        .dashboard-header.large p { font-size: 0.95rem; margin-top: 6px; }
+        .section-head { margin: 1.6rem 0 0.15rem 0; font-size: 1.0625rem; font-weight: 600; line-height: 1.3; }
+        .section-head.first { margin-top: 0.4rem; }
+        .section-label { margin: 0.2rem 0 0.35rem 0; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.06em;
+            text-transform: uppercase; opacity: 0.6; }
         </style>
     """, unsafe_allow_html=True)
+
+
+def _header(title, subtitle, group=None):
+    """Page title. With `group` (the sidebar group, e.g. "Records") it uses the larger style."""
+    if group:
+        st.markdown(f"""
+            <div class="dashboard-header large">
+                <div class="eyebrow">{html.escape(group)}</div>
+                <h2>{title}</h2>
+                <p>{subtitle}</p>
+            </div>
+        """, unsafe_allow_html=True)
+        return
+    st.markdown(f"""
+        <div class="dashboard-header">
+            <h2>{title}</h2>
+            <p>{subtitle}</p>
+        </div>
+    """, unsafe_allow_html=True)
+
+
+def _section(title, first=False):
+    """Section heading inside a page: smaller than the page title."""
+    css = "section-head first" if first else "section-head"
+    st.markdown(f'<div class="{css}">{html.escape(title)}</div>', unsafe_allow_html=True)
+
+
+def _label(text):
+    """Small uppercase label above a group of cards."""
+    st.markdown(f'<div class="section-label">{html.escape(text)}</div>', unsafe_allow_html=True)
+
+
+_MARKDOWN_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~$:])")
+
+
+def md_escape(text):
+    """Escapes Markdown so user-supplied text is displayed literally."""
+    return _MARKDOWN_SPECIAL.sub(r"\\\1", str(text))
+
+
+def _show_flash(key):
+    """Shows a one-time message saved before st.rerun()."""
+    message = st.session_state.pop(key, None)
+    if message:
+        st.success(message)
+
+
+def _employee_choices(rows):
+    return [f"{r['employee_id']} — {r['full_name']}" for r in rows]
+
+
+def _choice_id(choice):
+    return choice.split(" — ")[0] if choice else None
 
 
 # Status filter options, matched against the values the database actually stores:
@@ -37,6 +155,17 @@ STATUS_ALL = "All"
 STATUS_PASSED = "Passed"
 STATUS_BLOCKED = "Blocked (liveness check did not pass)"
 STATUS_FILTER_OPTIONS = [STATUS_ALL, STATUS_PASSED, STATUS_BLOCKED]
+
+LOG_DISPLAY_COLUMNS = ["date", "time_in", "time_out", "employee_id", "full_name", "category", "spoof_status"]
+LOG_COLUMN_LABELS = {
+    "date": "Date",
+    "time_in": "Time In",
+    "time_out": "Time Out",
+    "employee_id": "Employee ID",
+    "full_name": "Name",
+    "category": "Category",
+    "spoof_status": "Status",
+}
 
 METRIC_HELP_ENTRIES = (
     "Stored attendance and blocked-attempt rows. A time-in and its time-out "
@@ -70,35 +199,68 @@ def filter_logs_by_status(df, choice):
     return df
 
 
+def filter_logs(df, status_choice, category_choice=CATEGORY_ALL, search=""):
+    """Applies the status, category and name/ID search filters of the logs page."""
+    out = filter_logs_by_status(df, status_choice)
+    if category_choice and category_choice != CATEGORY_ALL and "category" in out.columns:
+        out = out[out["category"] == category_choice]
+    query = (search or "").strip().lower()
+    if query:
+        out = out[
+            out["employee_id"].astype(str).str.lower().str.contains(query, regex=False)
+            | out["full_name"].astype(str).str.lower().str.contains(query, regex=False)
+        ]
+    return out
+
+
 def _sample_preview_logs():
     """Display-only layout preview rows. Never written to the database or exported."""
     return pd.DataFrame({
         "employee_id": ["SAMPLE-01", "SAMPLE-02", "SAMPLE-03", "SAMPLE-04"],
         "full_name": ["Juan Dela Cruz", "Maria Santos", "Pedro Penduko", "Unknown / Not Enrolled"],
+        "category": ["Faculty Member", "Non-Teaching Personnel", "IT Administrator", CATEGORY_NOT_ENROLLED],
         "date": ["2026-10-28", "2026-10-28", "2026-10-28", "2026-10-28"],
-        "time_in": ["07:45 AM", "07:52 AM", "08:05 AM", "--"],
+        "time_in": ["08:05 AM", "07:52 AM", "07:45 AM", "--"],
         "time_out": ["--", "--", "--", "--"],
         "spoof_status": ["Passed", "Passed", "Passed", "Failed (Spoof Detected, Score: 0.12)"],
     })
 
 
-def render_logs_view():
-    inject_custom_css()
-    
-    col_title, col_btn = st.columns([4, 1])
-    with col_title:
-        st.markdown("""
-            <div class="dashboard-header">
-                <h2>Live Attendance Logs</h2>
-                <p>Monitor real-time employee clock-in records and passive anti-spoofing outcomes.</p>
-            </div>
-        """, unsafe_allow_html=True)
-    with col_btn:
-        st.write("")
-        if st.button("🔄 Refresh Logs", use_container_width=True, type="primary"):
-            st.rerun()
+def _render_security_alerts():
+    """Open security alerts (repeated blocked attempts), each with an Acknowledge button."""
+    db = AttendanceDatabase()
+    open_alerts = [a for a in db.find_security_alerts() if not a["acknowledged"]]
+    if not open_alerts:
+        return
+    st.error(
+        f"⚠️ {len(open_alerts)} security alert(s): repeated blocked attempts. Check who was at the "
+        "scanner, then acknowledge the alert."
+    )
+    for alert in open_alerts:
+        who = alert["employee_id"]
+        if alert.get("full_name"):
+            who = f"{who} — {alert['full_name']}"
+        with st.container(border=True):
+            col_text, col_btn = st.columns([4, 1])
+            with col_text:
+                st.markdown(
+                    f"**{alert['count']} blocked attempts** · {md_escape(who)}  \n"
+                    f"{md_escape(alert['first_at'])} → {md_escape(alert['last_at'])}"
+                )
+                st.caption(
+                    f"Rule: {ALERT_THRESHOLD} or more blocked attempts, each within "
+                    f"{ALERT_WINDOW_MINUTES:g} minutes of the previous one. A blocked attempt is not "
+                    "necessarily a confirmed spoof (e.g. poor lighting)."
+                )
+            with col_btn:
+                if st.button("Acknowledge", key=f"ack_{alert['key']}", use_container_width=True):
+                    db.acknowledge_alert(alert["key"], alert["count"], actor=DASHBOARD_ACTOR)
+                    st.rerun()
 
-    # Fetch real data from SQLite
+
+def _render_live_logs(status_choice, category_choice, search):
+    """Security alerts, metrics and attendance table; re-run every AUTO_REFRESH_SECONDS."""
+    _render_security_alerts()
     df = export_utils.fetch_attendance_logs()
 
     # Empty log: show a display-only sample table, but never derive counts from it.
@@ -121,53 +283,102 @@ def render_logs_view():
     with met3:
         st.metric(label="Blocked attempts", value=metric_values[2], help=METRIC_HELP_BLOCKED, border=True)
 
-    st.divider()
+    display_df = filter_logs(df, status_choice, category_choice, search)
+    columns = [c for c in LOG_DISPLAY_COLUMNS if c in display_df.columns]
 
-    # Interactive Filter
-    status_filter = st.selectbox("Filter Display by Verification Status", STATUS_FILTER_OPTIONS)
-    display_df = filter_logs_by_status(df, status_filter)
-
+    st.caption(
+        f"Newest activity first · refreshes automatically every {AUTO_REFRESH_SECONDS} s · "
+        f"last updated {datetime.now().strftime('%I:%M:%S %p')} · "
+        f"showing {len(display_df)} of {len(df)} row(s)"
+    )
     if is_sample:
         st.caption("Sample data: display only, not stored or exported.")
-    st.dataframe(display_df, use_container_width=True, hide_index=True)
+    st.dataframe(
+        display_df[columns],
+        use_container_width=True,
+        hide_index=True,
+        column_config={c: LOG_COLUMN_LABELS[c] for c in columns},
+    )
+
+
+def render_logs_view():
+    inject_custom_css()
+    _header(
+        "Live Attendance Logs",
+        "Scans as they happen, newest first.",
+        group="Monitoring",
+    )
+
+    col_cat, col_search, col_status = st.columns(3)
+    with col_cat:
+        category_choice = st.selectbox("Category", CATEGORY_FILTER_OPTIONS, key="logs_category")
+    with col_search:
+        search = st.text_input("Search", placeholder="Name or Employee ID", key="logs_search")
+    with col_status:
+        status_choice = st.selectbox(
+            "Filter Display by Verification Status",
+            STATUS_FILTER_OPTIONS,
+            index=STATUS_FILTER_OPTIONS.index(STATUS_PASSED),
+            key="logs_status",
+        )
+
+    # Only this part refreshes on the timer, so the filters above keep their values.
+    st.fragment(_render_live_logs, run_every=AUTO_REFRESH_SECONDS)(status_choice, category_choice, search)
 
 
 def render_enrollment_view():
     inject_custom_css()
-    
-    st.markdown("""
-        <div class="dashboard-header green">
-            <h2>Biometric Enrollment Module</h2>
-            <p>Capture and store mathematical 512-dimensional facial embeddings for new personnel.</p>
-        </div>
-    """, unsafe_allow_html=True)
+    _header(
+        "Biometric Enrollment Module",
+        "Register a new employee's face and details.",
+        group="Personnel",
+    )
 
     col_form, col_cam = st.columns([1, 1], gap="large")
-    
+
     with col_form:
-        st.subheader("1. Employee Information")
+        _section("1. Employee Information", first=True)
         with st.form("enrollment_form", clear_on_submit=False):
             emp_id = st.text_input("Employee ID", placeholder="e.g. DCCP-1001")
             emp_name = st.text_input("Full Name", placeholder="e.g. Juan Cruz")
-            
+            emp_category = st.selectbox(
+                "Category", EMPLOYEE_CATEGORIES, index=None, placeholder="Select a category",
+            )
+            emp_email = st.text_input("Email (optional)", placeholder="e.g. juan.cruz@dccp.edu.ph")
+            emp_contact = st.text_input("Contact Number (optional)", placeholder="e.g. 0917 123 4567")
+            replace_existing = st.checkbox(
+                "If this Employee ID is already enrolled, replace their face data",
+                value=False,
+            )
+
             st.info("💡 Ensure the face is well-lit and directly facing the camera for optimal embedding extraction.")
-            
-            st.subheader("3. Verification")
+
+            _section("3. Verification")
             submit_btn = st.form_submit_button("Extract & Save Embedding", type="primary", use_container_width=True)
 
     with col_cam:
-        st.subheader("2. Face Capture")
+        _section("2. Face Capture", first=True)
         image_data = st.camera_input("Position face within the frame", label_visibility="collapsed")
 
     # Handle Submission (Outside the columns to use full width for alerts)
     if submit_btn:
         if not emp_id or not emp_name:
             st.error("⚠️ Please provide both an Employee ID and Full Name.")
+        elif emp_category is None:
+            st.error("⚠️ Please select the employee's category.")
         elif image_data is None:
             st.error("📸 Please capture a photo using the camera input above.")
         else:
             with st.spinner("Extracting 512-D embedding via InsightFace..."):
                 try:
+                    db = AttendanceDatabase()
+                    if db.get_employee(emp_id.strip()) is not None and not replace_existing:
+                        st.error(
+                            f"⚠️ Employee ID {emp_id.strip()} is already enrolled. To change their details use "
+                            "**Manage Personnel**; to replace their face data tick the replace option."
+                        )
+                        return
+
                     # Convert uploaded camera bytes to OpenCV BGR image
                     file_bytes = np.asarray(bytearray(image_data.read()), dtype=np.uint8)
                     frame = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
@@ -189,8 +400,11 @@ def render_enrollment_view():
                                 f"(Live score: {live_score:.2f}). Please present a live, physical face in good lighting."
                             )
                         else:
-                            db = AttendanceDatabase()
-                            db.enroll_employee(emp_id.strip(), emp_name.strip(), embedding)
+                            db.enroll_employee(
+                                emp_id.strip(), emp_name.strip(), embedding,
+                                category=emp_category, email=emp_email, contact_number=emp_contact,
+                                actor=DASHBOARD_ACTOR,
+                            )
 
                             st.toast(f"Embedding generated for {emp_id}!", icon="🧬")
                             st.success(f"✅ Successfully enrolled **{emp_name}** ({emp_id})! 512-D embedding saved to SQLite.")
@@ -198,93 +412,1084 @@ def render_enrollment_view():
                     st.error(f"Enrollment failed: {e}")
 
 
+def _render_portal_account(accounts, emp_id):
+    """Portal account status and HR actions for one employee (Manage Personnel)."""
+    _section("Employee Portal Account")
+    shown = st.session_state.get("portal_temp_password")
+    if shown and shown[0] == emp_id:
+        st.session_state.pop("portal_temp_password", None)
+        st.success(f"Temporary password for {emp_id} (shown only once):")
+        st.code(shown[1], language=None)
+        st.caption(f"Give it to the employee in person. It expires on {shown[2]}, and they must choose their "
+                   "own password at the first login. It is not stored and cannot be shown again; use Reset "
+                   "password if it is lost.")
+
+    account = accounts.get(emp_id)
+    state = portal_accounts.account_state(account)
+    if account is None:
+        st.caption("This employee has no portal account yet. The portal lets them see their own attendance, "
+                   "schedule and Daily Time Record, and request changes to their details.")
+        if st.button("Create portal account", type="primary", key=f"portal_create_{emp_id}"):
+            _run_account_action(lambda: accounts.create(emp_id, actor=DASHBOARD_ACTOR), emp_id, accounts)
+        return
+
+    details = [f"Status: **{state}**"]
+    if state == portal_accounts.STATE_TEMP and account.get("temp_expires_at"):
+        details.append(f"temporary password expires {account['temp_expires_at']}")
+    if state == portal_accounts.STATE_LOCKED:
+        details.append(f"locked until {account['locked_until']} after repeated wrong passwords")
+    details.append(f"last login: {account.get('last_login_at') or 'never'}")
+    st.markdown(" · ".join(details))
+
+    col_reset, col_toggle = st.columns(2)
+    with col_reset:
+        if st.button("Reset password", key=f"portal_reset_{emp_id}", use_container_width=True,
+                     help="Makes a new temporary password and unlocks the account."):
+            _run_account_action(lambda: accounts.reset_password(emp_id, actor=DASHBOARD_ACTOR), emp_id, accounts)
+    with col_toggle:
+        disabled = bool(account["disabled"])
+        if st.button("Enable account" if disabled else "Disable account", key=f"portal_toggle_{emp_id}",
+                     use_container_width=True,
+                     help="A disabled account cannot sign in. Attendance and scanning are not affected."):
+            try:
+                accounts.set_disabled(emp_id, not disabled, actor=DASHBOARD_ACTOR)
+                st.session_state["personnel_flash"] = (
+                    f"Portal account for {emp_id} {'enabled' if disabled else 'disabled'}.")
+                st.rerun()
+            except KeyError as e:
+                st.error(str(e))
+
+
+def _run_account_action(action, emp_id, accounts):
+    try:
+        temp = action()
+    except (ValueError, KeyError) as e:
+        st.error(str(e))
+        return
+    expires = (accounts.get(emp_id) or {}).get("temp_expires_at", "")
+    st.session_state["portal_temp_password"] = (emp_id, temp, expires)
+    st.rerun()
+
+
 def render_manage_personnel_view():
     inject_custom_css()
-
-    st.markdown("""
-        <div class="dashboard-header blue">
-            <h2>Personnel Directory & Management</h2>
-            <p>Inspect enrolled company personnel, verify biometric registration, and manage active records.</p>
-        </div>
-    """, unsafe_allow_html=True)
+    _header(
+        "Personnel Directory & Management",
+        "View, edit or remove enrolled employees.",
+        group="Personnel",
+    )
+    _show_flash("personnel_flash")
 
     db = AttendanceDatabase()
     emp_df = export_utils.fetch_enrolled_employees()
     total_enrolled = len(emp_df)
 
-    col_m1, col_m2 = st.columns([1, 3])
+    col_m1, col_m2, col_m3 = st.columns([1, 2, 1])
     with col_m1:
         st.metric(label="Total Enrolled Personnel", value=total_enrolled, border=True)
     with col_m2:
         search_query = st.text_input("🔍 Search Personnel", placeholder="Filter by Employee ID or Full Name...")
+    with col_m3:
+        category_filter = st.selectbox(
+            "Category", [CATEGORY_ALL, *EMPLOYEE_CATEGORIES, CATEGORY_UNASSIGNED], key="personnel_category"
+        )
 
     st.divider()
 
     if emp_df.empty:
         st.info("No personnel currently enrolled in the database. Use the **Enroll New Employee** module to register personnel.")
-    else:
-        filtered_df = emp_df.copy()
-        if search_query:
-            q = search_query.lower()
-            # regex=False: characters such as "(" or "*" are matched literally.
-            filtered_df = filtered_df[
-                filtered_df["employee_id"].astype(str).str.lower().str.contains(q, regex=False)
-                | filtered_df["full_name"].astype(str).str.lower().str.contains(q, regex=False)
-            ]
+        return
 
-        col_table, col_del = st.columns([2, 1], gap="medium")
+    filtered_df = emp_df.copy()
+    if search_query:
+        q = search_query.lower()
+        # regex=False: characters such as "(" or "*" are matched literally.
+        filtered_df = filtered_df[
+            filtered_df["employee_id"].astype(str).str.lower().str.contains(q, regex=False)
+            | filtered_df["full_name"].astype(str).str.lower().str.contains(q, regex=False)
+        ]
+    if category_filter and category_filter != CATEGORY_ALL:
+        filtered_df = filtered_df[filtered_df["category"] == category_filter]
 
-        with col_table:
-            st.subheader("Active Roster")
-            st.dataframe(
-                filtered_df,
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "employee_id": "Employee ID",
-                    "full_name": "Full Name",
-                    "created_at": "Enrolled On (UTC)",
-                },
-            )
+    accounts = portal_accounts.PortalAccounts(db)
+    account_states = accounts.states()
+    filtered_df = filtered_df.assign(
+        portal=filtered_df["employee_id"].map(lambda e: account_states.get(e, portal_accounts.STATE_NONE)))
 
-        with col_del:
-            st.subheader("Deregister Employee")
-            st.caption("Permanently remove an employee profile and facial embedding from the system.")
+    _section("Active Roster")
+    st.dataframe(
+        filtered_df,
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "employee_id": "Employee ID",
+            "full_name": "Full Name",
+            "category": "Category",
+            "email": "Email",
+            "contact_number": "Contact Number",
+            "created_at": "Enrolled On",
+            "updated_at": "Last Updated",
+            "portal": "Portal Account",
+        },
+    )
 
-            emp_choices = [
-                f"{row['employee_id']} — {row['full_name']}"
-                for _, row in emp_df.iterrows()
-            ]
-            selected_emp_del = st.selectbox("Select Employee to Deregister", options=emp_choices)
+    emp_choices = _employee_choices(emp_df.to_dict("records"))
+    col_edit, col_del = st.columns([3, 2], gap="medium")
 
-            if selected_emp_del:
-                del_id = selected_emp_del.split(" — ")[0]
-                # One confirmation per employee: a tick never carries over to the
-                # next person selected after a deletion.
-                confirm_key = f"confirm_emp_del_{del_id}"
-                confirm_del = st.checkbox(f"Confirm deletion of {del_id}", key=confirm_key)
+    with col_edit:
+        _section("Edit Employee Details", first=True)
+        edit_id = _choice_id(st.selectbox("Select Employee to Edit", options=emp_choices, key="edit_emp_select"))
+        current = db.get_employee(edit_id) if edit_id else None
+        if current:
+            with st.form(f"edit_employee_{edit_id}"):
+                new_name = st.text_input("Full Name", value=current["full_name"] or "")
+                category_index = (
+                    EMPLOYEE_CATEGORIES.index(current["category"])
+                    if current["category"] in EMPLOYEE_CATEGORIES else None
+                )
+                new_category = st.selectbox(
+                    "Category", EMPLOYEE_CATEGORIES, index=category_index, placeholder="Select a category",
+                )
+                new_email = st.text_input("Email (optional)", value=current["email"] or "")
+                new_contact = st.text_input("Contact Number (optional)", value=current["contact_number"] or "")
+                st.caption("The Employee ID cannot be changed. Saved changes are recorded in the Audit Log.")
+                saved = st.form_submit_button("Save Changes", type="primary", use_container_width=True)
 
-                if st.button("🗑️ Delete Employee", type="primary", disabled=not confirm_del,
-                             use_container_width=True, key="delete_employee"):
-                    success = db.delete_employee(del_id)
-                    st.session_state.pop(confirm_key, None)
-                    if success:
-                        st.toast(f"Deleted {del_id} from database!", icon="🗑️")
-                        st.success(f"Employee {del_id} removed. Active roster will auto-sync with the kiosk.")
+            if saved:
+                changes = {"full_name": new_name, "email": new_email, "contact_number": new_contact}
+                if new_category is not None:
+                    changes["category"] = new_category
+                try:
+                    diff = db.update_employee(edit_id, changes, actor=DASHBOARD_ACTOR)
+                    if diff:
+                        st.session_state["personnel_flash"] = (
+                            f"Saved {len(diff)} change(s) to {edit_id}: "
+                            + ", ".join(FIELD_LABELS[f] for f in diff) + "."
+                        )
                         st.rerun()
                     else:
-                        st.error(f"Failed to delete {del_id}. Record may have already been removed.")
+                        st.info("No changes to save.")
+                except (ValueError, KeyError) as e:
+                    st.error(f"Could not save: {e}")
+
+            _render_portal_account(accounts, edit_id)
+
+    with col_del:
+        _section("Deregister Employee", first=True)
+        st.caption("Permanently remove an employee profile and facial embedding from the system.")
+
+        selected_emp_del = st.selectbox("Select Employee to Deregister", options=emp_choices)
+
+        if selected_emp_del:
+            del_id = _choice_id(selected_emp_del)
+            # One confirmation per employee: a tick never carries over to the
+            # next person selected after a deletion.
+            confirm_key = f"confirm_emp_del_{del_id}"
+            confirm_del = st.checkbox(f"Confirm deletion of {del_id}", key=confirm_key)
+
+            if st.button("🗑️ Delete Employee", type="primary", disabled=not confirm_del,
+                         use_container_width=True, key="delete_employee"):
+                success = db.delete_employee(del_id, actor=DASHBOARD_ACTOR)
+                st.session_state.pop(confirm_key, None)
+                if success:
+                    st.session_state["personnel_flash"] = (
+                        f"Employee {del_id} removed. Active roster will auto-sync with the kiosk."
+                    )
+                    st.rerun()
+                else:
+                    st.error(f"Failed to delete {del_id}. Record may have already been removed.")
+
+
+def _changes_table(requested, current):
+    rows = []
+    for field, new_value in requested.items():
+        rows.append({
+            "Field": FIELD_LABELS.get(field, field),
+            "Current": (current or {}).get(field) or "—",
+            "Requested": new_value or "—",
+        })
+    return pd.DataFrame(rows)
+
+
+def _summarize_changes(changes):
+    return "; ".join(f"{FIELD_LABELS.get(f, f)} → {v or '—'}" for f, v in changes.items())
+
+
+def render_tickets_view():
+    inject_custom_css()
+    _header(
+        "Tickets",
+        "Employee requests to change their details.",
+        group="Monitoring",
+    )
+    _show_flash("tickets_flash")
+
+    db = AttendanceDatabase()
+    tickets = db.list_tickets()
+    pending = [t for t in tickets if t["status"] == TICKET_PENDING]
+
+    m1, m2, m3 = st.columns(3)
+    with m1:
+        st.metric("Pending", len(pending), border=True)
+    with m2:
+        st.metric("Approved", sum(t["status"] == TICKET_APPROVED for t in tickets), border=True)
+    with m3:
+        st.metric("Rejected", sum(t["status"] == TICKET_REJECTED for t in tickets), border=True)
+
+    _section("Pending Requests")
+    if not pending:
+        st.info("No pending requests.")
+    for ticket in pending:
+        tid = ticket["id"]
+        current = db.get_employee(ticket["employee_id"])
+        with st.container(border=True):
+            # Names, IDs and reasons can come from employees (future portal), so they
+            # are escaped: formatting characters or links in them are shown as text.
+            st.markdown(
+                f"**Ticket #{tid}** · {md_escape(ticket['employee_id'])} — "
+                f"{md_escape(ticket.get('employee_name') or 'Unknown')}  \n"
+                f"Submitted {md_escape(ticket['created_at'])} by {md_escape(ticket['submitted_by'])}"
+            )
+            st.dataframe(_changes_table(ticket["requested_changes"], current), hide_index=True,
+                         use_container_width=True)
+            if ticket["reason"]:
+                st.caption(f"Reason: {md_escape(ticket['reason'])}")
+            note = st.text_input("Decision note (optional)", key=f"ticket_note_{tid}")
+            col_ok, col_no = st.columns(2)
+            with col_ok:
+                approve = st.button("Approve", key=f"ticket_approve_{tid}", type="primary", use_container_width=True)
+            with col_no:
+                reject = st.button("Reject", key=f"ticket_reject_{tid}", use_container_width=True)
+            try:
+                if approve:
+                    diff = db.approve_ticket(tid, actor=DASHBOARD_ACTOR, note=note)
+                    st.session_state["tickets_flash"] = (
+                        f"Ticket #{tid} approved; {len(diff)} change(s) applied to {ticket['employee_id']}."
+                    )
+                    st.rerun()
+                elif reject:
+                    db.reject_ticket(tid, actor=DASHBOARD_ACTOR, note=note)
+                    st.session_state["tickets_flash"] = f"Ticket #{tid} rejected; no details were changed."
+                    st.rerun()
+            except (ValueError, KeyError) as e:
+                st.error(f"Ticket #{tid}: {e}")
+
+    with st.expander("Log a change request on behalf of an employee"):
+        st.caption(
+            "Until the employee portal is available, requests received in person or by email "
+            "can be logged here. They still need approval above."
+        )
+        employees = db.list_employees()
+        if not employees:
+            st.info("No employees are enrolled yet.")
+        else:
+            req_id = _choice_id(st.selectbox("Employee", _employee_choices(employees), key="new_ticket_employee"))
+            current = db.get_employee(req_id) if req_id else None
+            if current:
+                with st.form(f"new_ticket_{req_id}", clear_on_submit=True):
+                    req_name = st.text_input("Full Name", value=current["full_name"] or "")
+                    category_index = (
+                        EMPLOYEE_CATEGORIES.index(current["category"])
+                        if current["category"] in EMPLOYEE_CATEGORIES else None
+                    )
+                    req_category = st.selectbox(
+                        "Category", EMPLOYEE_CATEGORIES, index=category_index, placeholder="Select a category",
+                    )
+                    req_email = st.text_input("Email (optional)", value=current["email"] or "")
+                    req_contact = st.text_input("Contact Number (optional)", value=current["contact_number"] or "")
+                    req_reason = st.text_area("Reason for the change")
+                    submitted = st.form_submit_button("Submit Request")
+                if submitted:
+                    requested = {"full_name": req_name, "email": req_email, "contact_number": req_contact}
+                    if req_category is not None:
+                        requested["category"] = req_category
+                    try:
+                        new_id = db.create_ticket(
+                            req_id, requested, reason=req_reason,
+                            submitted_by=f"{DASHBOARD_ACTOR}, on behalf of {req_id}",
+                        )
+                        st.session_state["tickets_flash"] = f"Ticket #{new_id} created and waiting for approval."
+                        st.rerun()
+                    except (ValueError, KeyError) as e:
+                        st.error(f"Could not create the request: {e}")
+
+    _section("History")
+    resolved = [t for t in tickets if t["status"] != TICKET_PENDING]
+    if not resolved:
+        st.caption("No resolved tickets yet.")
+    else:
+        status_labels = {TICKET_APPROVED: "Approved", TICKET_REJECTED: "Rejected", TICKET_CANCELLED: "Cancelled"}
+        st.dataframe(
+            pd.DataFrame([{
+                "Ticket": f"#{t['id']}",
+                "Employee": f"{t['employee_id']} — {t.get('employee_name') or 'deleted'}",
+                "Requested": _summarize_changes(t["requested_changes"]),
+                "Status": status_labels.get(t["status"], t["status"]),
+                "Decided By": t["resolved_by"],
+                "Decided At": t["resolved_at"],
+                "Note": t["resolution_note"] or "",
+            } for t in resolved]),
+            hide_index=True,
+            use_container_width=True,
+        )
+
+
+def summarize_audit_details(action, details):
+    """Short, readable description of an audit entry (never contains face data)."""
+    if action == "EMPLOYEE_UPDATED":
+        parts = [
+            f"{FIELD_LABELS.get(f, f)}: {c.get('from') or '—'} → {c.get('to') or '—'}"
+            for f, c in details.get("changes", {}).items()
+        ]
+        suffix = f" (ticket #{details['ticket_id']})" if details.get("ticket_id") else ""
+        return "; ".join(parts) + suffix
+    if action in ("EMPLOYEE_ENROLLED", "EMPLOYEE_RE_ENROLLED"):
+        return "; ".join(f"{FIELD_LABELS.get(f, f)}: {v}" for f, v in details.items() if v)
+    if action == "EMPLOYEE_DELETED":
+        text = f"{details.get('full_name', '')} ({details.get('category') or 'no category'})"
+        if details.get("cancelled_tickets"):
+            text += f"; cancelled tickets {details['cancelled_tickets']}"
+        return text
+    if action == "TICKET_CREATED":
+        return f"{details.get('employee_id')}: {_summarize_changes(details.get('requested_changes', {}))}"
+    if action in ("TICKET_APPROVED", "TICKET_REJECTED"):
+        note = f" · note: {details['note']}" if details.get("note") else ""
+        return f"{details.get('employee_id')}{note}"
+    return ", ".join(f"{k.replace('_', ' ')}: {v}" for k, v in details.items())
+
+
+def render_audit_view():
+    inject_custom_css()
+    _header(
+        "Audit Log",
+        "Every change made in the system, newest first.",
+        group="Records",
+    )
+
+    db = AttendanceDatabase()
+    entries = db.list_audit_log()
+
+    col_count, col_verify = st.columns([1, 2])
+    with col_count:
+        st.metric("Audit entries", len(entries), border=True)
+    with col_verify:
+        st.write("")
+        if st.button("Verify integrity", icon=":material/verified_user:", use_container_width=True,
+                     key="verify_audit"):
+            intact, checked, broken = db.verify_audit_chain()
+            if intact:
+                st.success(f"Audit log intact: all {checked} entries verified.")
+            else:
+                st.error(
+                    f"Audit log has been altered: the chain breaks at entry #{broken}. "
+                    "Entries from that point on cannot be trusted."
+                )
+
+    if not entries:
+        st.info("No audited changes yet.")
+        return
+
+    col_action, col_search = st.columns(2)
+    with col_action:
+        actions = sorted({e["action"] for e in entries})
+        action_filter = st.selectbox(
+            "Action", ["All actions", *actions],
+            format_func=lambda a: AUDIT_ACTION_LABELS.get(a, a), key="audit_action",
+        )
+    with col_search:
+        search = st.text_input("Search", placeholder="Employee ID, ticket or actor", key="audit_search")
+
+    rows = []
+    for entry in entries:
+        if action_filter != "All actions" and entry["action"] != action_filter:
+            continue
+        summary = summarize_audit_details(entry["action"], entry["details"])
+        haystack = f"{entry['target']} {entry['actor']} {summary}".lower()
+        if search and search.strip().lower() not in haystack:
+            continue
+        rows.append({
+            "When": entry["at"],
+            "Who": entry["actor"],
+            "Action": AUDIT_ACTION_LABELS.get(entry["action"], entry["action"]),
+            "Target": entry["target"],
+            "Details": summary,
+        })
+    st.caption(f"Showing {len(rows)} of {len(entries)} entries.")
+    st.dataframe(pd.DataFrame(rows, columns=["When", "Who", "Action", "Target", "Details"]),
+                 hide_index=True, use_container_width=True)
+
+
+# ---------------------------------------------------------------- schedules
+
+SCHEDULE_COLUMNS = ["Day", "Start", "End", "Label"]
+SCHEDULE_CSV_EXAMPLE = (
+    "employee_id,day,start,end,label,valid_from,valid_to\n"
+    "DCCP-1001,Mon,07:30,08:50,IT 101 Room 204,2026-08-12,2026-12-20\n"
+    "DCCP-1001,Mon,15:30,17:00,IT 205 Room 301,2026-08-12,2026-12-20\n"
+    "DCCP-1001,Wed,07:30,08:50,IT 101 Room 204,2026-08-12,2026-12-20\n"
+)
+
+
+def _blocks_frame(blocks):
+    return pd.DataFrame(
+        [{"Day": schedule_rules.WEEKDAYS[b["weekday"]], "Start": schedule_rules.format_12h(b["start"]),
+          "End": schedule_rules.format_12h(b["end"]), "Label": b.get("label") or ""} for b in blocks],
+        columns=SCHEDULE_COLUMNS,
+    )
+
+
+def _blank(value):
+    return value is None or (isinstance(value, float) and pd.isna(value)) or str(value).strip() == ""
+
+
+def _frame_to_blocks(frame):
+    """
+    Editor rows -> (blocks, problems). Rows with no start, end or label are skipped. Each
+    other row needs a day and 12-hour start and end times; rows that do not
+    are listed in `problems` (row numbers as shown).
+    """
+    blocks, problems = [], []
+    for number, row in enumerate(frame.to_dict("records"), start=1):
+        if all(_blank(row.get(col)) for col in ("Start", "End", "Label")):
+            continue  # an empty row (e.g. just added); its day alone does not count
+        try:
+            if _blank(row.get("Day")):
+                raise ValueError("choose a day.")
+            start = schedule_rules.parse_time_input(row.get("Start"))
+            end = schedule_rules.parse_time_input(row.get("End"))
+            if end <= start:
+                raise ValueError("end time must be after the start time.")
+        except ValueError as e:
+            problems.append(f"Row {number}: {e}")
+            continue
+        blocks.append({"day": row["Day"], "start": start, "end": end,
+                       "label": "" if _blank(row.get("Label")) else str(row["Label"]).strip()})
+    return blocks, problems
+
+
+# Field name -> frame column, for the row editor's widget keys.
+_ROW_FIELDS = {"day": "Day", "start": "Start", "end": "End", "label": "Label"}
+
+
+def _draft_rows(key):
+    return st.session_state.get(f"{key}_rows", [])
+
+
+def _load_draft(key, frame):
+    """(Re)fills the editor's rows from the saved schedule; ids keep widget keys unique."""
+    for row_id in _draft_rows(key):
+        for field in _ROW_FIELDS:
+            st.session_state.pop(f"{key}_{row_id}_{field}", None)
+    next_id = st.session_state.get(f"{key}_next", 0)
+    ids = []
+    for record in frame.to_dict("records"):
+        for field, col in _ROW_FIELDS.items():
+            st.session_state[f"{key}_{next_id}_{field}"] = record.get(col) or ("Mon" if field == "day" else "")
+        ids.append(next_id)
+        next_id += 1
+    st.session_state[f"{key}_rows"] = ids
+    st.session_state[f"{key}_next"] = next_id
+    st.session_state[f"{key}_source"] = _frame_signature(frame)
+
+
+def _frame_signature(frame):
+    return tuple(tuple(str(r.get(c) or "") for c in SCHEDULE_COLUMNS) for r in frame.to_dict("records"))
+
+
+def _draft_frame(key):
+    return pd.DataFrame(
+        [{col: st.session_state.get(f"{key}_{row_id}_{field}") for field, col in _ROW_FIELDS.items()}
+         for row_id in _draft_rows(key)],
+        columns=SCHEDULE_COLUMNS,
+    )
+
+
+def _delete_row(key, row_id):
+    st.session_state[f"{key}_rows"] = [r for r in _draft_rows(key) if r != row_id]
+    for field in _ROW_FIELDS:
+        st.session_state.pop(f"{key}_{row_id}_{field}", None)
+
+
+def _add_row(key):
+    row_id = st.session_state.get(f"{key}_next", 0)
+    rows = _draft_rows(key)
+    last_day = st.session_state.get(f"{key}_{rows[-1]}_day") if rows else None
+    st.session_state[f"{key}_{row_id}_day"] = last_day or "Mon"
+    for field in ("start", "end", "label"):
+        st.session_state[f"{key}_{row_id}_{field}"] = ""
+    st.session_state[f"{key}_rows"] = rows + [row_id]
+    st.session_state[f"{key}_next"] = row_id + 1
+
+
+def _schedule_editor(frame, key):
+    """
+    Schedule rows (Day, Start, End, Label) with a trash button on each row and
+    an Add block button. Edits stay in this browser session until saved.
+    Returns (blocks, problems) for the current rows.
+    """
+    if f"{key}_rows" not in st.session_state or st.session_state.get(f"{key}_source") != _frame_signature(frame):
+        _load_draft(key, frame)
+
+    st.caption("Type times as 12-hour, e.g. **7:30 AM** or **3:30 PM**. Changes are kept until you save.")
+    widths = [1.1, 1.2, 1.2, 3, 0.5]
+    head = st.columns(widths)
+    for col, title in zip(head, ["Day", "Start", "End", "Label (subject, room, ...)", ""]):
+        col.markdown(f"**{title}**" if title else "")
+    for row_id in _draft_rows(key):
+        c_day, c_start, c_end, c_label, c_del = st.columns(widths, vertical_alignment="center")
+        c_day.selectbox("Day", schedule_rules.WEEKDAYS, key=f"{key}_{row_id}_day", label_visibility="collapsed")
+        c_start.text_input("Start", key=f"{key}_{row_id}_start", placeholder="7:30 AM",
+                           label_visibility="collapsed")
+        c_end.text_input("End", key=f"{key}_{row_id}_end", placeholder="8:50 AM", label_visibility="collapsed")
+        c_label.text_input("Label", key=f"{key}_{row_id}_label", placeholder="e.g. IT 101, Room 204",
+                           label_visibility="collapsed")
+        c_del.button("", icon=":material/delete:", key=f"{key}_{row_id}_delete", help="Delete this block",
+                     on_click=_delete_row, args=(key, row_id), use_container_width=True)
+    if not _draft_rows(key):
+        st.caption("No blocks. Add one below.")
+
+    col_add, col_discard, _ = st.columns([1, 1, 3])
+    col_add.button("Add block", icon=":material/add:", key=f"{key}_add", on_click=_add_row, args=(key,),
+                   use_container_width=True)
+    draft = _draft_frame(key)
+    changed = _frame_signature(draft) != st.session_state.get(f"{key}_source")
+    if changed:
+        col_discard.button("Discard changes", key=f"{key}_discard", on_click=_load_draft, args=(key, frame),
+                           use_container_width=True)
+        st.caption("You have unsaved changes.")
+
+    blocks, problems = _frame_to_blocks(draft)
+    for problem in problems:
+        st.warning(problem)
+    return blocks, problems
+
+
+def _render_week_calendar(blocks):
+    """Weekly calendar of the blocks in the editor (including unsaved edits); today is highlighted."""
+    st.markdown("**Weekly view**")
+    st.html(week_calendar_html(blocks, today_weekday=datetime.now().weekday()))
+    st.caption("Shows the table below, including changes not saved yet. Today is highlighted.")
+
+
+def render_schedules_view():
+    inject_custom_css()
+    _header(
+        "Schedules",
+        "Weekly class and work schedules.",
+        group="Personnel",
+    )
+    _show_flash("schedules_flash")
+    st.caption(
+        "Blocks labelled SAMPLE are placeholders. Replace them with DCCP's actual schedules "
+        "(edit below or import a CSV)."
+    )
+
+    db = AttendanceDatabase()
+    rows = db.list_schedule_rows()
+    employees = db.list_employees()
+
+    tab_emp, tab_tpl, tab_csv = st.tabs(["Employee schedules", "Category templates", "Import CSV"])
+
+    with tab_emp:
+        if not employees:
+            st.info("No employees are enrolled yet.")
+        else:
+            emp_id = _choice_id(st.selectbox("Employee", _employee_choices(employees), key="schedule_employee"))
+            emp = db.get_employee(emp_id) if emp_id else None
+            if emp:
+                own = [r for r in rows if r["owner_type"] == schedule_rules.OWNER_EMPLOYEE and r["owner_id"] == emp_id]
+                template = [r for r in rows if r["owner_type"] == schedule_rules.OWNER_TEMPLATE
+                            and r["owner_id"] == emp["category"]]
+                if own:
+                    period = (f"{own[0]['valid_from'] or 'start'} to {own[0]['valid_to'] or 'no end date'}")
+                    st.success(f"{emp_id} has their own schedule ({len(own)} blocks), valid {period}.")
+                elif emp["category"]:
+                    st.info(f"{emp_id} follows the **{md_escape(emp['category'])}** template. Edit below and save "
+                            "to give them their own schedule.")
+                else:
+                    st.warning(f"{emp_id} has no category, so no template applies. Set their category in "
+                               "Manage Personnel or give them their own schedule here.")
+                calendar_slot = st.container()
+                st.markdown("**Edit blocks**")
+                blocks, problems = _schedule_editor(_blocks_frame(own or template), key=f"schedule_editor_{emp_id}")
+                with calendar_slot:
+                    _render_week_calendar(blocks)
+                col_from, col_to = st.columns(2)
+                with col_from:
+                    valid_from = st.date_input("Valid from (optional, e.g. semester start)",
+                                               value=pd.to_datetime(own[0]["valid_from"]).date()
+                                               if own and own[0]["valid_from"] else None,
+                                               key=f"schedule_from_{emp_id}")
+                with col_to:
+                    valid_to = st.date_input("Valid to (optional, e.g. semester end)",
+                                             value=pd.to_datetime(own[0]["valid_to"]).date()
+                                             if own and own[0]["valid_to"] else None,
+                                             key=f"schedule_to_{emp_id}")
+                col_save, col_clear = st.columns(2)
+                with col_save:
+                    if st.button("Save as this employee's schedule", type="primary", use_container_width=True,
+                                 key=f"schedule_save_{emp_id}"):
+                        try:
+                            if problems:
+                                raise ValueError("fix the rows listed above first.")
+                            db.save_employee_schedule(
+                                emp_id, blocks,
+                                valid_from.isoformat() if valid_from else None,
+                                valid_to.isoformat() if valid_to else None,
+                                actor=DASHBOARD_ACTOR,
+                            )
+                            st.session_state["schedules_flash"] = f"Saved {emp_id}'s schedule."
+                            st.rerun()
+                        except (ValueError, KeyError) as e:
+                            st.error(f"Could not save: {e}")
+                with col_clear:
+                    if own and st.button("Remove own schedule (use category template)", use_container_width=True,
+                                         key=f"schedule_clear_{emp_id}"):
+                        db.clear_employee_schedule(emp_id, actor=DASHBOARD_ACTOR)
+                        st.session_state["schedules_flash"] = f"{emp_id} now follows the category template."
+                        st.rerun()
+
+    with tab_tpl:
+        category = st.selectbox("Category", EMPLOYEE_CATEGORIES, key="schedule_template_category")
+        template = [r for r in rows if r["owner_type"] == schedule_rules.OWNER_TEMPLATE and r["owner_id"] == category]
+        st.caption("Applies to every employee in this category who has no schedule of their own.")
+        calendar_slot = st.container()
+        st.markdown("**Edit blocks**")
+        tpl_blocks, tpl_problems = _schedule_editor(_blocks_frame(template), key=f"template_editor_{category}")
+        with calendar_slot:
+            _render_week_calendar(tpl_blocks)
+        if st.button("Save template", type="primary", key=f"template_save_{category}"):
+            try:
+                if tpl_problems:
+                    raise ValueError("fix the rows listed above first.")
+                db.save_template(category, tpl_blocks, actor=DASHBOARD_ACTOR)
+                st.session_state["schedules_flash"] = f"Saved the {category} template."
+                st.rerun()
+            except ValueError as e:
+                st.error(f"Could not save: {e}")
+
+    with tab_csv:
+        st.markdown(
+            "Upload a CSV with one row per class or work block. Columns: **employee_id, day, start, end**, "
+            "and optional **label, valid_from, valid_to** (YYYY-MM-DD). Times can be 24-hour (15:30) or 12-hour (3:30 PM). Each "
+            "employee in the file gets their schedule replaced by their rows."
+        )
+        st.code(SCHEDULE_CSV_EXAMPLE, language="csv")
+        st.download_button("Download example CSV", SCHEDULE_CSV_EXAMPLE.encode("utf-8"),
+                           file_name="schedule_import_example.csv", mime="text/csv")
+        upload = st.file_uploader("Schedule CSV", type=["csv"], key="schedule_csv")
+        if upload is not None and st.button("Import schedules", type="primary", key="schedule_import"):
+            imported, errors = db.import_schedules_csv(upload.getvalue().decode("utf-8", errors="replace"),
+                                                       actor=DASHBOARD_ACTOR)
+            if imported:
+                st.success(f"Imported schedules for {imported} employee(s).")
+            for err in errors:
+                st.error(err)
+
+
+def render_dtr_view():
+    inject_custom_css()
+    _header(
+        "Daily Time Record",
+        "Monthly time record per employee (CSC Form 48).",
+        group="Records",
+    )
+    employees = export_utils.fetch_enrolled_employees()
+    if employees.empty:
+        st.info("No employees are enrolled yet.")
+        return
+
+    today = datetime.now().date()
+    col_emp, col_month, col_year = st.columns([2, 1, 1])
+    with col_emp:
+        emp_id = _choice_id(st.selectbox("Employee", _employee_choices(employees.to_dict("records")), key="dtr_employee"))
+    months = ["January", "February", "March", "April", "May", "June", "July", "August",
+              "September", "October", "November", "December"]
+    with col_month:
+        month_name = st.selectbox("Month", months, index=today.month - 1, key="dtr_month")
+    with col_year:
+        years = list(range(today.year, today.year - 5, -1))
+        year = st.selectbox("Year", years, index=0, key="dtr_year")
+    month = months.index(month_name) + 1
+
+    db = AttendanceDatabase()
+    emp_row = employees[employees["employee_id"] == emp_id]
+    first = datetime(year, month, 1).date()
+    last = (datetime(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1)).date()
+    sessions = analytics.sessions_from_logs(export_utils.fetch_attendance_logs())
+    compliance = analytics.schedule_compliance(sessions, emp_row, db.list_schedule_rows(), first, min(last, today))
+    dtr = analytics.daily_time_record(sessions, compliance, emp_id, year, month)
+
+    emp = emp_row.iloc[0]
+    source, _ = db.effective_schedule(emp_id, min(last, today))
+    source_text = {"custom": "own schedule", "template": f"{emp['category']} template", "none": "no schedule"}[source]
+    st.markdown(f"**{md_escape(emp['full_name'])}** ({md_escape(emp_id)}) · {md_escape(emp['category'])} · "
+                f"{month_name} {year} · schedule: {md_escape(source_text)}")
+    total_minutes = float(compliance["minutes_late"].sum() + compliance["minutes_undertime"].sum()) if not compliance.empty else 0.0
+    days = analytics.dtr_day_statuses(sessions, compliance, emp.to_dict(), db.list_schedule_rows(),
+                                      year, month, today)
+    counts = analytics.dtr_status_counts(days)
+    absent_days = counts.get(analytics.DAY_ABSENT, 0) + counts.get(analytics.DAY_PART_ABSENT, 0)
+    summary = [f"{counts.get(analytics.DAY_ON_TIME, 0)} on time",
+               f"{counts.get(analytics.DAY_ISSUE, 0)} late or left early",
+               f"{absent_days} absent",
+               f"{counts.get(analytics.DAY_NO_TIME_OUT, 0)} forgot to time out"]
+    if counts.get(analytics.DAY_UNSCHEDULED):
+        summary.append(f"{counts[analytics.DAY_UNSCHEDULED]} attended without a schedule")
+    _section("Month at a glance")
+    st.markdown(" · ".join(f"**{part}**" for part in summary))
+    st.html(month_calendar_html(days, year, month, today=today))
+    st.caption("Colours compare each day's scans with that day's schedule (own schedule, or the category "
+               "template). Hover over a day for each class or work block and the in/out times.")
+
+    _section("Daily Time Record (CSC Form 48)")
+    st.caption(f"Total undertime this month: {int(total_minutes // 60)} h {int(round(total_minutes % 60))} min. "
+               "AM = sessions starting before 12:00 noon; PM = from 12:00 noon. Times are 12-hour.")
+    st.dataframe(dtr, hide_index=True, use_container_width=True)
+    st.download_button(
+        "Download DTR (CSV)",
+        export_utils.convert_df_to_csv(dtr),
+        file_name=f"DTR_{emp_id}_{year}-{month:02d}.csv",
+        mime="text/csv",
+        type="primary",
+    )
+    st.caption("To print, use the browser's Print (Ctrl+P).")
+
+
+# Analytics charts are static (no scroll-zoom), so scrolling the page over a
+# chart scrolls the page. Hovering still shows tooltips.
+
+def _line_by_category(wide, value_title, series_title="Category", y_domain=None):
+    import altair as alt
+
+    long = wide.reset_index().melt(id_vars="date", var_name=series_title, value_name=value_title)
+    long["date"] = pd.to_datetime(long["date"])
+    y_scale = alt.Scale(domain=y_domain) if y_domain else alt.Undefined
+    return (
+        alt.Chart(long)
+        .mark_line(point=True)
+        .encode(
+            x=alt.X("date:T", title=None),
+            y=alt.Y(f"{value_title}:Q", title=value_title, scale=y_scale),
+            color=alt.Color(f"{series_title}:N", legend=alt.Legend(orient="bottom")),
+            tooltip=[alt.Tooltip("date:T"), series_title, alt.Tooltip(f"{value_title}:Q")],
+        )
+        .properties(height=280)
+    )
+
+
+def _delta(current, previous, unit=""):
+    """Metric delta text versus the previous period, or None when either side is missing."""
+    if current is None or previous is None:
+        return None
+    return f"{current - previous:+.1f}{unit}"
+
+
+def _fmt(value, unit="", digits=1):
+    return "—" if value is None else f"{value:.{digits}f}{unit}"
+
+
+def _bar(df, x, y, x_title=None, y_title=None, x_type="N", color=None, stack_field=None):
+    import altair as alt
+
+    enc = {
+        "x": alt.X(f"{x}:{x_type}", title=x_title, sort=None),
+        "y": alt.Y(f"{y}:Q", title=y_title or y),
+        "tooltip": [x, y] + ([stack_field] if stack_field else []),
+    }
+    if stack_field:
+        enc["color"] = alt.Color(f"{stack_field}:N", legend=alt.Legend(orient="bottom"))
+    mark = alt.Chart(df).mark_bar(color=color) if color else alt.Chart(df).mark_bar()
+    return mark.encode(**enc).properties(height=260)
+
+
+def _heatmap_chart(heat):
+    import altair as alt
+
+    return (
+        alt.Chart(heat)
+        .mark_rect()
+        .encode(
+            x=alt.X("hour:O", title="Hour of arrival"),
+            y=alt.Y("weekday:O", title=None, sort=analytics.WEEKDAYS),
+            color=alt.Color("arrivals:Q", title="Arrivals", scale=alt.Scale(scheme="blues")),
+            tooltip=["weekday", "hour", "arrivals"],
+        )
+        .properties(height=240)
+    )
+
+
+def render_analytics_view():
+    inject_custom_css()
+    _header(
+        "Analytics",
+        "Attendance, punctuality and security trends.",
+        group="Records",
+    )
+
+    logs = export_utils.fetch_attendance_logs()
+    employees = export_utils.fetch_enrolled_employees()
+    if logs.empty:
+        st.info("No attendance data yet. Analytics appear once employees start scanning in.")
+        return
+
+    today = datetime.now().date()
+    col_range, col_cat = st.columns([2, 1])
+    with col_range:
+        date_range = st.date_input("Date range", value=(today - timedelta(days=29), today), key="analytics_range")
+    with col_cat:
+        category = st.selectbox("Category", [CATEGORY_ALL, *EMPLOYEE_CATEGORIES], key="analytics_category")
+    if isinstance(date_range, (list, tuple)) and len(date_range) == 2:
+        start, end = date_range
+    else:
+        start = end = date_range[0] if isinstance(date_range, (list, tuple)) and date_range else today
+    category_filter = None if category == CATEGORY_ALL else category
+
+    with st.expander("Schedule rules"):
+        st.caption(
+            "Late, undertime and absences are measured against each employee's schedule (Personnel → "
+            "Schedules). Arrivals within the grace period after a block starts are on time; departures "
+            "within the grace period before it ends are not undertime."
+        )
+        grace = st.number_input("Grace period (minutes)", min_value=0, max_value=120,
+                                value=schedule_rules.DEFAULT_GRACE_MINUTES, step=5, key="analytics_grace")
+
+    daily = analytics.daily_attendance(logs)
+    in_range = analytics.filter_range(daily, start, end, category_filter)
+    today_rows = analytics.filter_range(daily, today, today, category_filter)
+    scoped_logs = logs if category_filter is None else logs[logs["category"] == category_filter]
+    enrolled = employees if category_filter is None or employees.empty else employees[employees["category"] == category_filter]
+    blocked_range = analytics.blocked_per_day(scoped_logs, start, end)
+
+    sessions = analytics.sessions_from_logs(logs)
+    schedule_rows = AttendanceDatabase().list_schedule_rows()
+    compliance = analytics.schedule_compliance(
+        sessions, enrolled, schedule_rows, start, min(end, today), grace_minutes=int(grace),
+    )
+    # The equally long period just before, for "compared with" deltas.
+    prev_start, prev_end = analytics.previous_period(start, end)
+    prev_compliance = analytics.schedule_compliance(
+        sessions, enrolled, schedule_rows, prev_start, min(prev_end, today), grace_minutes=int(grace),
+    )
+    period = analytics.period_kpis(compliance, in_range)
+    prev = analytics.period_kpis(prev_compliance, analytics.filter_range(daily, prev_start, prev_end, category_filter))
+    late_today = compliance[(compliance["date"] == today) & compliance["result"].str.contains("Late")] \
+        if not compliance.empty else compliance
+    kpi = analytics.summary_kpis(today_rows, len(enrolled), int(blocked_range["Blocked attempts"].sum()))
+    kpi["late"] = late_today["employee_id"].nunique() if not late_today.empty else 0
+
+    _label("Today")
+    k1, k2, k3, k4 = st.columns(4)
+    with k1:
+        st.metric("Present today", f"{kpi['present']} of {kpi['enrolled']}", border=True,
+                  help="Employees with a passed time-in today, out of those currently enrolled.")
+    with k2:
+        rate = "—" if kpi["attendance_rate"] is None else f"{kpi['attendance_rate']:.0f}%"
+        st.metric("Attendance rate today", rate, border=True)
+    with k3:
+        st.metric("Late today", kpi["late"], border=True,
+                  help="Employees who arrived after a scheduled block's start plus the grace period today.")
+    with k4:
+        st.metric("Blocked attempts (range)", kpi["blocked"], border=True,
+                  help="Liveness checks that did not pass in the selected date range.")
+
+    days = (end - start).days + 1
+    _label("Selected range")
+    st.caption(f"{start:%b %d} – {end:%b %d, %Y}, compared with the previous {days} day(s) "
+               f"({prev_start:%b %d} – {prev_end:%b %d}).")
+    p1, p2, p3, p4 = st.columns(4)
+    with p1:
+        st.metric("Attendance (range)", _fmt(period["attendance_pct"], "%"), border=True,
+                  delta=_delta(period["attendance_pct"], prev["attendance_pct"], " pts"),
+                  help="Share of finished scheduled blocks (classes or work blocks) the employee attended.")
+    with p2:
+        st.metric("On time (range)", _fmt(period["on_time_pct"], "%"), border=True,
+                  delta=_delta(period["on_time_pct"], prev["on_time_pct"], " pts"),
+                  help="Share of scheduled blocks with no late arrival, undertime or missing time-out.")
+    with p3:
+        st.metric("Avg hours per day", _fmt(period["avg_hours"], " h", 2), border=True,
+                  delta=_delta(period["avg_hours"], prev["avg_hours"], " h"),
+                  help="Average of the sum of sessions per person per day (days with a time-out only).")
+    with p4:
+        st.metric("Undertime (range)", _fmt(period["undertime_hours"], " h"), border=True,
+                  delta=_delta(period["undertime_hours"], prev["undertime_hours"], " h"), delta_color="inverse",
+                  help="Total time employees left scheduled blocks early.")
+
+    tab_att, tab_punct, tab_emp, tab_hours, tab_sec, tab_follow = st.tabs(
+        ["Attendance", "Schedule compliance", "Employees", "Hours worked", "Security", "Follow-up"]
+    )
+
+    with tab_att:
+        _section("Attendance and on-time rate per day", first=True)
+        rates = analytics.compliance_trend(compliance)
+        if rates.empty:
+            st.caption("No finished scheduled blocks in the selected range.")
+        else:
+            st.altair_chart(_line_by_category(rates, "Percent", series_title="Measure", y_domain=[0, 100]),
+                            use_container_width=True)
+        _section("People present per day")
+        trend = analytics.presence_trend(in_range, start, end)
+        if trend.empty or trend.shape[1] == 0:
+            st.caption("No arrivals in the selected range.")
+        else:
+            st.altair_chart(_line_by_category(trend, "People present"), use_container_width=True)
+        _section("Busiest arrival times")
+        heat = analytics.arrival_heatmap(in_range)
+        if heat.empty:
+            st.caption("No arrivals in the selected range.")
+        else:
+            st.altair_chart(_heatmap_chart(heat), use_container_width=True)
+
+    with tab_punct:
+        _section("Scheduled blocks by result, per category", first=True)
+        st.caption("Each class or work block that has ended, compared with the employee's sessions.")
+        summary = analytics.compliance_summary(compliance)
+        if summary.empty:
+            st.caption("No finished scheduled blocks in the selected range.")
+        else:
+            stacked = summary[["On time", "Late", "Undertime", "Missing time-out", "Absent"]].reset_index().melt(
+                id_vars="category", var_name="Result", value_name="Blocks")
+            st.altair_chart(_bar(stacked, "category", "Blocks", x_title=None, stack_field="Result"),
+                            use_container_width=True)
+            st.dataframe(summary, use_container_width=True)
+        _section("Blocks needing attention")
+        flagged = compliance[compliance["result"] != analytics.RESULT_ON_TIME] if not compliance.empty else compliance
+        st.dataframe(
+            flagged.sort_values(["date", "employee_id"], ascending=[False, True]) if not flagged.empty else flagged,
+            hide_index=True, use_container_width=True,
+            column_config={"date": "Date", "employee_id": "Employee ID", "full_name": "Name", "category": "Category",
+                           "block": "Block", "scheduled": "Scheduled", "time_in": "Time in", "time_out": "Time out",
+                           "minutes_late": "Min late", "minutes_undertime": "Min undertime", "result": "Result"},
+        )
+        st.download_button(
+            "Download schedule compliance (CSV)",
+            data=export_utils.convert_df_to_csv(compliance) if not compliance.empty else b"",
+            file_name=f"schedule_compliance_{start:%Y%m%d}-{end:%Y%m%d}.csv", mime="text/csv",
+            disabled=compliance.empty, key="analytics_compliance_csv",
+        )
+        _section("Issues by weekday")
+        st.caption("Shows recurring patterns, for example more late arrivals on Mondays.")
+        pattern = analytics.weekday_pattern(compliance)
+        if pattern.empty or pattern["Blocks"].sum() == 0:
+            st.caption("No late arrivals, undertime, missing time-outs or absences in the selected range.")
+        else:
+            st.altair_chart(_bar(pattern, "weekday", "Blocks", x_title=None, stack_field="Result"),
+                            use_container_width=True)
+        _section("Arrival time distribution")
+        hist = analytics.arrival_histogram(in_range).reset_index(names="Hour")
+        if not hist.empty:
+            st.altair_chart(_bar(hist, "Hour", "Arrivals", x_title="Hour of first arrival", color="#2563eb"),
+                            use_container_width=True)
+
+    with tab_emp:
+        _section("Employee scorecard", first=True)
+        st.caption("One row per employee for the selected range, lowest on-time rate first.")
+        scorecard = analytics.employee_scorecard(compliance, in_range)
+        if scorecard.empty:
+            st.caption("No scheduled blocks or attendance in the selected range.")
+        else:
+            st.dataframe(
+                scorecard, hide_index=True, use_container_width=True,
+                column_config={
+                    "Attendance %": st.column_config.ProgressColumn("Attendance %", min_value=0, max_value=100,
+                                                                    format="%.0f%%"),
+                    "On-time %": st.column_config.ProgressColumn("On-time %", min_value=0, max_value=100,
+                                                                 format="%.0f%%"),
+                },
+            )
+            st.download_button(
+                "Download scorecard (CSV)", data=export_utils.convert_df_to_csv(scorecard),
+                file_name=f"employee_scorecard_{start:%Y%m%d}-{end:%Y%m%d}.csv", mime="text/csv",
+                key="analytics_scorecard_csv",
+            )
+
+            _section("Employee detail")
+            labels = {f"{r['Employee ID']} — {r['Name']}": r["Employee ID"] for r in scorecard.to_dict("records")}
+            choice = st.selectbox("Employee", list(labels), key="analytics_employee")
+            emp_id = labels.get(choice)
+            if emp_id is not None:
+                emp_comp = compliance[compliance["employee_id"] == emp_id] if not compliance.empty else compliance
+                emp_prev = prev_compliance[prev_compliance["employee_id"] == emp_id] \
+                    if not prev_compliance.empty else prev_compliance
+                emp_days = in_range[in_range["employee_id"] == emp_id]
+                emp_now = analytics.period_kpis(emp_comp, emp_days)
+                prev_days = analytics.filter_range(daily, prev_start, prev_end, category_filter)
+                emp_before = analytics.period_kpis(emp_prev, prev_days[prev_days["employee_id"] == emp_id])
+                e1, e2, e3, e4 = st.columns(4)
+                with e1:
+                    st.metric("Attendance", _fmt(emp_now["attendance_pct"], "%"), border=True,
+                              delta=_delta(emp_now["attendance_pct"], emp_before["attendance_pct"], " pts"))
+                with e2:
+                    st.metric("On time", _fmt(emp_now["on_time_pct"], "%"), border=True,
+                              delta=_delta(emp_now["on_time_pct"], emp_before["on_time_pct"], " pts"))
+                with e3:
+                    st.metric("Avg minutes late", _fmt(emp_now["avg_minutes_late"], " min"), border=True,
+                              help="Average over late blocks only.")
+                with e4:
+                    st.metric("Avg hours per day", _fmt(emp_now["avg_hours"], " h", 2), border=True)
+                emp_rates = analytics.compliance_trend(emp_comp)
+                if not emp_rates.empty:
+                    st.altair_chart(_line_by_category(emp_rates, "Percent", series_title="Measure",
+                                                      y_domain=[0, 100]), use_container_width=True)
+                flagged_emp = emp_comp[emp_comp["result"] != analytics.RESULT_ON_TIME] \
+                    if not emp_comp.empty else emp_comp
+                if flagged_emp.empty:
+                    st.caption("No issues for this employee in the selected range.")
+                else:
+                    st.dataframe(
+                        flagged_emp.drop(columns=["employee_id", "full_name", "category"])
+                        .sort_values("date", ascending=False),
+                        hide_index=True, use_container_width=True,
+                        column_config={"date": "Date", "block": "Block", "scheduled": "Scheduled",
+                                       "time_in": "Time in", "time_out": "Time out", "minutes_late": "Min late",
+                                       "minutes_undertime": "Min undertime", "result": "Result"},
+                    )
+
+    with tab_hours:
+        _section("Hours worked by category", first=True)
+        st.caption("Sum of each time-in to time-out session, so time away between classes is not counted. "
+                   "Sessions without a time-out are not counted.")
+        hours = analytics.hours_by_category(in_range)
+        if hours.empty:
+            st.caption("No completed days (with a time-out) in the selected range.")
+        else:
+            st.altair_chart(_bar(hours.reset_index(), "category", "Average hours", x_title=None, color="#2563eb"),
+                            use_container_width=True)
+            st.dataframe(hours, use_container_width=True)
+
+    with tab_sec:
+        _section("Blocked attempts per day", first=True)
+        blocked_chart = blocked_range.reset_index()
+        blocked_chart["date"] = pd.to_datetime(blocked_chart["date"])
+        st.altair_chart(_bar(blocked_chart, "date", "Blocked attempts", x_type="T", color="#b91c1c"),
+                        use_container_width=True)
+        _section("Most blocked attempts")
+        st.dataframe(analytics.top_blocked(scoped_logs, start, end), hide_index=True, use_container_width=True)
+        st.caption("A blocked attempt means the liveness check did not pass; it is not necessarily a confirmed spoof.")
+
+    with tab_follow:
+        _section("Most late arrivals", first=True)
+        late_blocks = compliance[compliance["result"].str.contains("Late")] if not compliance.empty else compliance
+        if late_blocks.empty:
+            st.caption("No late arrivals in the selected range.")
+        else:
+            top = (late_blocks.groupby(["employee_id", "full_name", "category"])["minutes_late"]
+                   .agg(["count", "mean"]).sort_values("count", ascending=False).head(10).reset_index())
+            top.columns = ["Employee ID", "Name", "Category", "Late blocks", "Avg minutes late"]
+            top["Avg minutes late"] = top["Avg minutes late"].round(1)
+            st.dataframe(top, hide_index=True, use_container_width=True)
+        _section("Missing time-outs")
+        st.caption("Past days where someone timed in but never timed out.")
+        st.dataframe(analytics.missing_time_outs(in_range, today), hide_index=True, use_container_width=True)
 
 
 def render_export_view():
     inject_custom_css()
-
-    st.markdown("""
-        <div class="dashboard-header purple">
-            <h2>Data Export Hub</h2>
-            <p>Automate CSV data exports for payroll processing and system auditing.</p>
-        </div>
-    """, unsafe_allow_html=True)
+    _header(
+        "Data Export Hub",
+        "Download attendance records as CSV.",
+        group="Records",
+    )
 
     df = export_utils.fetch_attendance_logs()
     has_records = not df.empty
@@ -292,7 +1497,7 @@ def render_export_view():
     col_filter, col_preview = st.columns([1, 2], gap="medium")
 
     with col_filter:
-        st.subheader("Filter Parameters")
+        _section("Filter Parameters", first=True)
 
         # 1. Employee filter
         emp_options = ["All Personnel"]
@@ -305,7 +1510,12 @@ def render_export_view():
                 emp_options.append(label)
         selected_emp = st.selectbox("Select Employee", options=emp_options, disabled=not has_records)
 
-        # 2. Date Range filter: defaults to every recorded date, so an export
+        # 2. Category filter
+        selected_category = st.selectbox(
+            "Category", options=CATEGORY_FILTER_OPTIONS, disabled=not has_records, key="export_category"
+        )
+
+        # 3. Date Range filter: defaults to every recorded date, so an export
         #    never silently covers only today.
         today = datetime.now().date()
         default_range = (today, today)
@@ -315,7 +1525,7 @@ def render_export_view():
                 default_range = (recorded.min().date(), recorded.max().date())
         date_selection = st.date_input("Select Date Range", value=default_range, disabled=not has_records)
 
-        # 3. Status filter (Payroll vs Audit)
+        # 4. Status filter (Payroll vs Audit)
         payroll_only = st.checkbox(
             "Payroll-ready only (exclude blocked attempts)",
             value=False,
@@ -332,6 +1542,10 @@ def render_export_view():
             if selected_emp != "All Personnel":
                 target_id = selected_emp.split(" — ")[0]
                 filtered_export_df = filtered_export_df[filtered_export_df["employee_id"] == target_id]
+
+            # Category filter
+            if selected_category and selected_category != CATEGORY_ALL and "category" in filtered_export_df.columns:
+                filtered_export_df = filtered_export_df[filtered_export_df["category"] == selected_category]
 
             # Date filter (handles single date or range tuple)
             if isinstance(date_selection, (list, tuple)) and len(date_selection) == 2:
@@ -370,7 +1584,7 @@ def render_export_view():
         )
 
     with col_preview:
-        st.subheader("Live Data Preview")
+        _section("Live Data Preview", first=True)
         if has_filtered_records:
             st.dataframe(filtered_export_df, use_container_width=True, hide_index=True)
         elif has_records:

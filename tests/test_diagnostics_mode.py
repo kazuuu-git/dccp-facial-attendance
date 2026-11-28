@@ -332,13 +332,17 @@ class TestCommandLine(unittest.TestCase):
     def test_diagnostics_flag(self):
         with mock.patch.object(app_scanner, "run_attendance_scanner") as run:
             self.assertEqual(app_scanner.main(["--diagnostics"]), 0)
-            run.assert_called_once_with(diagnostics=True)
+            run.assert_called_once_with(camera_index=None, diagnostics=True)
         with mock.patch.object(app_scanner, "run_attendance_scanner") as run:
             self.assertEqual(app_scanner.main([]), 0)
-            run.assert_called_once_with(diagnostics=False)
+            run.assert_called_once_with(camera_index=None, diagnostics=False)
         with mock.patch.object(app_scanner, "run_attendance_scanner") as run:
             app_scanner.main()
-            run.assert_called_once_with(diagnostics=False)
+            run.assert_called_once_with(camera_index=None, diagnostics=False)
+        # --camera picks the device; without it the scanner reads DCCP_CAMERA_INDEX.
+        with mock.patch.object(app_scanner, "run_attendance_scanner") as run:
+            self.assertEqual(app_scanner.main(["--camera", "1", "--diagnostics"]), 0)
+            run.assert_called_once_with(camera_index=1, diagnostics=True)
 
 
 if __name__ == "__main__":

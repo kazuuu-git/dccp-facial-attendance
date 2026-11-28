@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}Attendance · DCCP Employee Portal{% endblock %}
+{% block content %}
+{% set labels = {"ok": "On time", "late": "Late / left early", "absent": "Absent", "noout": "No time-out",
+                 "extra": "Not scheduled", "pending": "Upcoming", "none": "No classes"} %}
+
+
+<header class="page-head">
+  <div class="eyebrow">My records</div>
+  <h1>Attendance</h1>
+  <p>Your scans and Daily Time Record, checked against your schedule.</p>
+</header>
+<div class="cols">
+<div class="col-main">
+<div class="month-nav">
+  <a href="/attendance?m={{ prev_m }}" aria-label="Previous month">&#8249;</a>
+  <h2>{{ month_name }} {{ year }}</h2>
+  {% if show_next %}<a href="/attendance?m={{ next_m }}" aria-label="Next month">&#8250;</a>
+  {% else %}<span class="disabled" aria-hidden="true">&#8250;</span>{% endif %}
+</div>
+<section class="card">
+  <div class="cal" role="grid" aria-label="{{ month_name }} {{ year }}">
+    {% for wd in ["S", "M", "T", "W", "T", "F", "S"] %}<div class="wd" aria-hidden="true">{{ wd }}</div>{% endfor %}
+    {% for week in weeks %}{% for d in week %}
+      {% if d.month != month %}<span class="blank"></span>
+      {% else %}
+        {% set info = by_day.get(d) %}
+        {% set css = status_class.get(info.status, "none") if info else "none" %}
+        <a href="/attendance?m={{ year }}-{{ '%02d' % month }}&day={{ d.isoformat() }}"
+           class="{{ css }}{{ ' today' if d == today }}{{ ' selected' if d == selected }}"
+           aria-label="{{ d.strftime('%B %d') }}: {{ labels[css] }}">
+          {{ d.day }}<span class="dot {{ css }}"></span>
+        </a>
+      {% endif %}
+    {% endfor %}{% endfor %}
+  </div>
+  <div class="legend">
+    <span><span class="dot ok"></span>On time</span>
+    <span><span class="dot late"></span>Late / left early</span>
+    <span><span class="dot absent"></span>Absent</span>
+    <span><span class="dot noout"></span>No time-out</span>
+    <span><span class="dot extra"></span>Not scheduled</span>
+  </div>
+</section>
+
+</div>
+<div class="col-side">
+{% if selected and detail %}
+<section class="section first-on-wide">
+  <div class="section-title"><h2>{{ selected.strftime("%A, %B %d").replace(" 0", " ") }}</h2>
+    {% if selected == today %}<span class="muted">Today</span>{% endif %}</div>
+  <div class="card">
+    {% if detail.blocks %}
+    <ul class="timeline">
+      {% for b in detail.blocks %}
+      <li>
+        <div class="time">{{ b.when.split(" – ")[0] }}<small>to {{ b.when.split(" – ")[1] }}</small></div>
+        <div class="body {{ b.status }}">
+          <div class="title">{{ b.label }}</div>
+          <div class="note">{{ b.note }}</div>
+          <span class="pill {{ b.status }}">{{ labels[b.status] }}</span>
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% elif detail.scans %}
+      {% for s in detail.scans %}
+      <div class="scan"><span>In {{ s["in"] }}</span><span class="{{ '' if s.out else 'out-missing' }}">{{ ("Out " ~ s.out) if s.out else "No time-out" }}</span></div>
+      {% endfor %}
+      <p class="muted small mt-8">No class or work block was scheduled this day.</p>
+    {% else %}
+      <div class="empty">{{ "Nothing finished yet today." if selected == today else "No classes or scans this day." }}</div>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
+</div>
+</div>
+
+<section class="section">
+  <div class="section-title"><h2>Recent scans</h2><span class="muted">Last 14 days</span></div>
+  <div class="card">
+    {% if logs %}
+      {% for day in logs %}
+      <div class="log-day">
+        <div class="d">{{ day.date.strftime("%b %d").replace(" 0", " ") }}<small>{{ day.date.strftime("%A") }}</small></div>
+        <div>
+          {% for s in day.scans %}
+          <div class="scan"><span>In {{ s["in"] }}</span><span class="{{ '' if s.out else 'out-missing' }}">{{ ("Out " ~ s.out) if s.out else "No time-out" }}</span></div>
+          {% endfor %}
+        </div>
+      </div>
+      {% endfor %}
+    {% else %}
+      <div class="empty">No scans in the last 14 days.</div>
+    {% endif %}
+  </div>
+</section>
+
+<a class="btn secondary" href="/attendance/dtr.csv?m={{ year }}-{{ '%02d' % month }}">Download {{ month_name }} Daily Time Record (CSV)</a>
+{% endblock %}

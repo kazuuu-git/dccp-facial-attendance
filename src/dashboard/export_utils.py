@@ -3,39 +3,53 @@ import sqlite3
 from pathlib import Path
 import pandas as pd
 
+from src.database.db_manager import AttendanceDatabase
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "attendance.db"
 
 
-def get_db_connection(db_path=None):
-    """Establishes a connection to the SQLite database."""
+def _resolve_path(db_path=None):
     if db_path is None:
         env_path = os.getenv("DCCP_DB_PATH")
-        path = Path(env_path) if env_path else DEFAULT_DB_PATH
-    else:
-        path = Path(db_path)
+        return Path(env_path) if env_path else DEFAULT_DB_PATH
+    return Path(db_path)
 
-    path.parent.mkdir(parents=True, exist_ok=True)
+
+def get_db_connection(db_path=None):
+    """Establishes a connection to the SQLite database, upgrading its schema if needed."""
+    path = _resolve_path(db_path)
+    # Creates missing tables/columns (e.g. on a database from an older version).
+    AttendanceDatabase(db_path=path)
     conn = sqlite3.connect(str(path))
     return conn
 
 
 def fetch_attendance_logs(db_path=None):
-    """Queries the database for all attendance records joined with employee names."""
+    """
+    Queries all attendance records joined with employee names and categories.
+
+    Rows are ordered by their most recent activity (time-in, time-out or block),
+    newest first.
+    """
     conn = get_db_connection(db_path)
 
-    # Selecting the specific data points required by the core architecture
     query = """
-        SELECT 
+        SELECT
             l.employee_id,
             COALESCE(e.full_name, 'Unknown / Not Enrolled') AS full_name,
-            l.date, 
-            l.time_in, 
-            l.time_out, 
-            l.spoof_status 
+            CASE
+                WHEN e.employee_id IS NULL THEN 'Not Enrolled'
+                ELSE COALESCE(e.category, 'Unassigned')
+            END AS category,
+            l.date,
+            l.time_in,
+            l.time_out,
+            l.spoof_status,
+            COALESCE(l.last_event_at, datetime(l.created_at, 'localtime')) AS last_activity
         FROM logs l
         LEFT JOIN employees e ON l.employee_id = e.employee_id
-        ORDER BY l.id DESC, l.date DESC
+        ORDER BY last_activity DESC, l.id DESC
     """
 
     try:
@@ -52,7 +66,9 @@ def fetch_enrolled_employees(db_path=None):
     """Queries the database for all enrolled employee profiles."""
     conn = get_db_connection(db_path)
     query = """
-        SELECT employee_id, full_name, created_at
+        SELECT employee_id, full_name, COALESCE(category, 'Unassigned') AS category,
+               email, contact_number,
+               datetime(created_at, 'localtime') AS created_at, updated_at
         FROM employees
         ORDER BY full_name ASC
     """

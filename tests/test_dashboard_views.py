@@ -47,6 +47,9 @@ def fake_streamlit(selectbox_choice=ui_views.STATUS_ALL, text_value="", checkbox
         selectbox_choice if label.startswith("Filter Display") else options[0]
     )
     st.date_input.side_effect = lambda label, value=None, *a, **k: value
+    # st.fragment(func, run_every=...) returns the function itself, so the
+    # auto-refreshing part of a page runs once, like a normal page render.
+    st.fragment.side_effect = lambda func=None, **kw: func if func is not None else (lambda f: f)
     return st
 
 
@@ -232,7 +235,8 @@ class TestManagePersonnelView(DashboardTestCase):
         df = st.dataframe.call_args.args[0]
         self.assertEqual(list(df["employee_id"]), ["EMP-001"])
         self.assertEqual(list(df["full_name"]), ["Test User"])
-        self.assertEqual(st.dataframe.call_args.kwargs["column_config"]["created_at"], "Enrolled On (UTC)")
+        # Enrolled On is converted to local time, matching Last Updated.
+        self.assertEqual(st.dataframe.call_args.kwargs["column_config"]["created_at"], "Enrolled On")
 
     def _enroll_two(self):
         import numpy as np

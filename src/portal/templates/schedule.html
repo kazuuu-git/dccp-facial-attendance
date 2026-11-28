@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Schedule · DCCP Employee Portal{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div class="eyebrow">My records</div>
+  <h1>Schedule</h1>
+  <p>{{ source }}. Ask HR if something is wrong.</p>
+</header>
+<div class="section-title"><h2>This week</h2></div>
+<section class="card">
+  <ul class="agenda">
+    {% for d in week %}
+    <li>
+      <div class="day">{{ d.date.strftime("%a") }}<small>{{ d.date.strftime("%b %d").replace(" 0", " ") }}</small>
+        {% if d.is_today %}<span class="today-tag">Today</span>{% endif %}</div>
+      <div>
+        {% for b in d.blocks %}
+        <div class="blk"><div class="t">{{ b.when }}</div><div class="l">{{ b.label }}</div></div>
+        {% else %}
+        <div class="free">No classes or work</div>
+        {% endfor %}
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}

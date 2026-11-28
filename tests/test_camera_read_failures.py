@@ -234,18 +234,71 @@ class TestConfiguration(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(app_scanner.ScannerConfigError):
                 app_scanner.run_attendance_scanner(max_read_failures=bad)
 
+    def test_parse_camera_index_valid_and_default(self):
+        p = app_scanner.parse_camera_index
+        self.assertEqual(p(None), app_scanner.DEFAULT_CAMERA_INDEX)
+        self.assertEqual(p("  "), app_scanner.DEFAULT_CAMERA_INDEX)
+        self.assertEqual(p("0"), 0)
+        self.assertEqual(p(" 1 "), 1)
+        self.assertEqual(p("2"), 2)
+
+    def test_parse_camera_index_rejects_invalid_values(self):
+        for raw in ("-1", "abc", "1.5", "1x"):
+            with self.subTest(raw=raw), self.assertRaises(app_scanner.ScannerConfigError):
+                app_scanner.parse_camera_index(raw)
+
+    def test_invalid_camera_env_fails_before_models_or_camera(self):
+        with mock.patch.dict("os.environ", {"DCCP_CAMERA_INDEX": "-1"}), \
+             mock.patch.object(app_scanner, "PassiveLivenessEngine") as liveness_cls, \
+             mock.patch.object(app_scanner.cv2, "VideoCapture") as video_capture:
+            with self.assertRaises(app_scanner.ScannerConfigError):
+                app_scanner.run_attendance_scanner()
+        liveness_cls.assert_not_called()
+        video_capture.assert_not_called()
+
+    def test_invalid_camera_argument_rejected(self):
+        for bad in (-1, True, 1.5, "1"):
+            with self.subTest(bad=bad), self.assertRaises(app_scanner.ScannerConfigError):
+                app_scanner.run_attendance_scanner(camera_index=bad)
+
+    def test_camera_index_from_env_passed_to_video_capture(self):
+        h = Harness([OK], keys=[ord("q")])
+        with mock.patch.dict("os.environ", {"DCCP_CAMERA_INDEX": "1"}), \
+             mock.patch.object(app_scanner, "AttendanceDatabase", return_value=h.db), \
+             mock.patch.object(app_scanner, "PassiveLivenessEngine", return_value=h.liveness), \
+             mock.patch.object(app_scanner, "FaceRecognitionEngine", return_value=h.recognition), \
+             mock.patch.object(app_scanner.cv2, "VideoCapture", return_value=h.capture) as video_capture, \
+             mock.patch.object(app_scanner.cv2, "imshow"), \
+             mock.patch.object(app_scanner.cv2, "putText", side_effect=h._put_text), \
+             mock.patch.object(app_scanner.cv2, "destroyAllWindows", h.destroy), \
+             mock.patch.object(app_scanner.cv2, "waitKey", side_effect=h._wait_key), \
+             redirect_stdout(h.stdout):
+            app_scanner.run_attendance_scanner(read_retry_delay=0.0, process_interval=0.0)
+        video_capture.assert_called_once_with(1)
+        self.assertIn("Camera opened: index 1, backend FAKE_BACKEND", h.stdout.getvalue())
+
 
 class TestMainExitCodes(unittest.TestCase):
-    def _main_with(self, side_effect=None):
-        with mock.patch.object(app_scanner, "run_attendance_scanner", side_effect=side_effect), \
+    def _main_with(self, side_effect=None, argv=None):
+        with mock.patch.object(app_scanner, "run_attendance_scanner", side_effect=side_effect) as run_mock, \
              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            return app_scanner.main()
+            code = app_scanner.main(argv)
+        return code, run_mock
 
     def test_exit_codes(self):
-        self.assertEqual(self._main_with(None), 0)
-        self.assertEqual(self._main_with(app_scanner.CameraReadError("x")), 2)
-        self.assertEqual(self._main_with(app_scanner.ScannerConfigError("x")), 3)
-        self.assertEqual(self._main_with(KeyboardInterrupt()), 130)
+        self.assertEqual(self._main_with(None)[0], 0)
+        self.assertEqual(self._main_with(app_scanner.CameraReadError("x"))[0], 2)
+        self.assertEqual(self._main_with(app_scanner.ScannerConfigError("x"))[0], 3)
+        self.assertEqual(self._main_with(KeyboardInterrupt())[0], 130)
+
+    def test_camera_cli_flag_passed_and_validated(self):
+        code, run_mock = self._main_with(argv=["--camera", "1"])
+        self.assertEqual(code, 0)
+        run_mock.assert_called_once_with(camera_index=1, diagnostics=False)
+
+        code_bad, run_mock_bad = self._main_with(argv=["--camera", "nope"])
+        self.assertEqual(code_bad, 3)
+        run_mock_bad.assert_not_called()
 
 
 if __name__ == "__main__":
