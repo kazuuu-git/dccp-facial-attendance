@@ -63,7 +63,7 @@ if errorlevel 1 (
 )
 
 echo [3/4] Checking that the packages load ...
-".venv\Scripts\python.exe" -c "import cv2, numpy, pandas, torch, onnxruntime, insightface, streamlit"
+".venv\Scripts\python.exe" -c "import cv2, numpy, pandas, torch, onnxruntime, insightface, streamlit, starlette, uvicorn, jinja2, multipart"
 if errorlevel 1 (
     echo ERROR: Some packages failed to load. See the messages above.
     pause
@@ -83,7 +83,7 @@ echo ok> ".venv\.dccp-setup-complete"
 echo.
 echo ============================================================
 echo  Setup complete.
-echo  Start the system with dashboard.bat or attendance.bat.
+echo  Start the system with dashboard.bat, attendance.bat, or portal.bat.
 echo ============================================================
 pause
 exit /b 0
