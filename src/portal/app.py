@@ -33,6 +33,7 @@ from starlette.templating import Jinja2Templates
 
 from src.dashboard import analytics
 from src.database import portal_accounts as pa
+from src.database.days_off import LEAVE_TYPES, DaysOff
 from src.portal.data import MONTHS, EmployeeData
 from src.portal.icons import render_portal_icon_png
 from src.database.db_manager import AttendanceDatabase
@@ -48,6 +49,7 @@ STATUS_CLASS = {
     analytics.DAY_ON_TIME: "ok", analytics.DAY_ISSUE: "late", analytics.DAY_NO_TIME_OUT: "noout",
     analytics.DAY_ABSENT: "absent", analytics.DAY_PART_ABSENT: "absent", analytics.DAY_UNSCHEDULED: "extra",
     analytics.DAY_SCHEDULED: "pending", analytics.DAY_NO_SCHEDULE: "none", analytics.DAY_NOT_ENROLLED: "none",
+    analytics.DAY_LEAVE: "leave", analytics.DAY_HOLIDAY: "holiday",
 }
 
 LOGIN_MESSAGES = {
@@ -204,6 +206,7 @@ async def home(request: Request):
     data = _data(request, emp_id)
     return _page(request, "home.html", tab="home", employee=data.employee, now=data.now,
                  greeting=_greeting(data.now), blocks=data.today_blocks(), counts=data.month_counts(),
+                 off=data.day_off(data.today),
                  reminders=data.reminders(), month_name=MONTHS[data.today.month - 1],
                  welcome=request.query_params.get("welcome") == "1")
 
@@ -258,12 +261,46 @@ async def dtr_csv(request: Request):
 
 
 async def schedule(request: Request):
+    """This week's schedule, holidays, and leave requests (POST files one for HR to decide)."""
     emp_id, redirect = _require(request)
     if redirect:
         return redirect
+    message, error, form_values = None, None, {}
+    if request.method == "POST":
+        form = await request.form()
+        if not _csrf_ok(request, form):
+            return PlainTextResponse("Your session expired. Please reload the page.", status_code=403)
+        form_values = {k: str(form.get(k, "")) for k in ("leave_type", "start", "end", "reason")}
+        try:
+            leave_id = DaysOff(request.app.state.db).request_leave(
+                emp_id, form_values["start"], form_values["end"] or form_values["start"], form_values["leave_type"],
+                reason=form_values["reason"], submitted_by=pa.portal_actor(emp_id))
+            message, form_values = f"Leave request #{leave_id} sent to HR. You will see the decision here.", {}
+        except (ValueError, KeyError) as e:
+            error = str(e).strip("'\"")
+    elif request.query_params.get("cancelled"):
+        message = "Leave request cancelled."
     data = _data(request, emp_id)
     return _page(request, "schedule.html", tab="schedule", employee=data.employee, week=data.week(),
-                 source=data.schedule_source())
+                 source=data.schedule_source(), leave=data.leave(), holidays=data.upcoming_holidays(),
+                 leave_types=LEAVE_TYPES, form=form_values, message=message, error=error,
+                 min_date=(data.today - timedelta(days=30)).isoformat())
+
+
+async def cancel_leave(request: Request):
+    """An employee withdraws their own pending leave request."""
+    emp_id, redirect = _require(request)
+    if redirect:
+        return redirect
+    form = await request.form()
+    if not _csrf_ok(request, form):
+        return PlainTextResponse("Your session expired. Please reload the page.", status_code=403)
+    try:
+        DaysOff(request.app.state.db).cancel_leave(int(str(form.get("id", "0"))), actor=pa.portal_actor(emp_id),
+                                                   employee_id=emp_id)
+    except (ValueError, KeyError):
+        pass  # not theirs, or already decided: nothing to do
+    return RedirectResponse("/schedule?cancelled=1#leave", status_code=303)
 
 
 PROFILE_FIELDS = [("full_name", "Full name"), ("email", "Email"), ("contact_number", "Contact number")]
@@ -359,7 +396,8 @@ def create_app(db_path: Optional[str] = None) -> Starlette:
             Route("/home", home),
             Route("/attendance", attendance),
             Route("/attendance/dtr.csv", dtr_csv),
-            Route("/schedule", schedule),
+            Route("/schedule", schedule, methods=["GET", "POST"]),
+            Route("/leave/cancel", cancel_leave, methods=["POST"]),
             Route("/profile", profile, methods=["GET", "POST"]),
             Route("/appearance", appearance, methods=["POST"]),
             Route("/manifest.webmanifest", manifest),

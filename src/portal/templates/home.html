@@ -9,7 +9,9 @@
 <section class="hero">
   <div class="date">{{ now.strftime("%A, %B %d").replace(" 0", " ") }}</div>
   <h1>{{ greeting }}, {{ first_name }}</h1>
-  {% if next %}
+  {% if off %}
+    <div class="hero-next"><div class="what">{{ "Holiday: " ~ off[1] if off[0] == "Holiday" else "You are on leave today (" ~ off[1] ~ ")" }}. No classes or work expected.</div></div>
+  {% elif next %}
     <div class="hero-next">
       <div>
         <div class="label">Next</div>
@@ -41,6 +43,8 @@
       </li>
       {% endfor %}
     </ul>
+    {% elif off %}
+    <div class="empty">{{ off[0] }}: {{ off[1] }}</div>
     {% else %}
     <div class="empty">No classes or work blocks today.</div>
     {% endif %}

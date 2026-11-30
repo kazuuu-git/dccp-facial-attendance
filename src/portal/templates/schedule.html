@@ -6,6 +6,8 @@
   <h1>Schedule</h1>
   <p>{{ source }}. Ask HR if something is wrong.</p>
 </header>
+<div class="cols">
+<div class="col-main">
 <div class="section-title"><h2>This week</h2></div>
 <section class="card">
   <ul class="agenda">
@@ -14,14 +16,78 @@
       <div class="day">{{ d.date.strftime("%a") }}<small>{{ d.date.strftime("%b %d").replace(" 0", " ") }}</small>
         {% if d.is_today %}<span class="today-tag">Today</span>{% endif %}</div>
       <div>
+        {% if d.off %}<div class="off {{ 'holiday' if d.off[0] == 'Holiday' else 'leave' }}">{{ d.off[0] }} · {{ d.off[1] }}</div>{% endif %}
         {% for b in d.blocks %}
         <div class="blk"><div class="t">{{ b.when }}</div><div class="l">{{ b.label }}</div></div>
         {% else %}
-        <div class="free">No classes or work</div>
+        {% if not d.off %}<div class="free">No classes or work</div>{% endif %}
         {% endfor %}
       </div>
     </li>
     {% endfor %}
   </ul>
 </section>
+
+{% if holidays %}
+<section class="section">
+  <div class="section-title"><h2>Coming holidays</h2></div>
+  <div class="card">
+    {% for h in holidays %}
+    <div class="req"><div class="what">{{ h.name }}</div><div class="when">{{ h.day }}</div></div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+</div>
+
+<div class="col-side">
+<section class="section first-on-wide" id="leave">
+  <div class="section-title"><h2>Leave</h2></div>
+  {% if message %}<div class="alert ok" role="status">{{ message }}</div>{% endif %}
+  {% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
+  <div class="card">
+    <details class="request" {{ "open" if error }}>
+      <summary>Ask for leave</summary>
+      <p class="muted small mt-0">HR approves or declines it. Approved leave days are not counted as absent.</p>
+      <form method="post" action="/schedule#leave">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label for="leave_type">Type</label>
+        <select id="leave_type" name="leave_type" required>
+          {% for t in leave_types %}<option value="{{ t }}" {{ "selected" if form.leave_type == t }}>{{ t }}</option>{% endfor %}
+        </select>
+        <div class="dates">
+          <div><label for="start">From</label>
+            <input id="start" name="start" type="date" required min="{{ min_date }}" value="{{ form.start or '' }}"></div>
+          <div><label for="end">To</label>
+            <input id="end" name="end" type="date" min="{{ min_date }}" value="{{ form.end or '' }}"></div>
+        </div>
+        <label for="reason">Reason</label>
+        <textarea id="reason" name="reason" required maxlength="300" placeholder="For example: medical check-up">{{ form.reason or "" }}</textarea>
+        <button type="submit" class="btn">Send request</button>
+      </form>
+    </details>
+  </div>
+  <div class="card mt-14">
+    {% for l in leave %}
+    <div class="req">
+      <div>
+        <div class="what">#{{ l.id }} · {{ l.leave_type }} · {{ l.start_date }}{% if l.end_date != l.start_date %} to {{ l.end_date }}{% endif %}
+          ({{ l.days }} day{{ "s" if l.days != 1 }})</div>
+        <div class="when">{{ l.reason }}{% if l.resolution_note %} · HR: {{ l.resolution_note }}{% endif %}</div>
+        {% if l.status == "PENDING" %}
+        <form method="post" action="/leave/cancel">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ l.id }}">
+          <button type="submit" class="link">Cancel request</button>
+        </form>
+        {% endif %}
+      </div>
+      <span class="pill status-{{ l.status }}">{{ l.status.capitalize() }}</span>
+    </div>
+    {% else %}
+    <div class="empty">No leave requests yet.</div>
+    {% endfor %}
+  </div>
+</section>
+</div>
+</div>
 {% endblock %}

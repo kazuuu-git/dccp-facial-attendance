@@ -20,6 +20,7 @@ from src.database.db_manager import (
     AttendanceDatabase,
 )
 from src.database import portal_accounts, schedule_rules
+from src.database.days_off import LEAVE_TYPES, DaysOff, ph_regular_holidays
 from src.liveness.anti_spoof import PassiveLivenessEngine
 from src.recognition.matcher import FaceRecognitionEngine
 
@@ -1117,8 +1118,10 @@ def render_dtr_view():
     first = datetime(year, month, 1).date()
     last = (datetime(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1)).date()
     sessions = analytics.sessions_from_logs(export_utils.fetch_attendance_logs())
-    compliance = analytics.schedule_compliance(sessions, emp_row, db.list_schedule_rows(), first, min(last, today))
-    dtr = analytics.daily_time_record(sessions, compliance, emp_id, year, month)
+    days_off = DaysOff(db).days_off_map(first, last)
+    compliance = analytics.schedule_compliance(sessions, emp_row, db.list_schedule_rows(), first, min(last, today),
+                                               days_off=days_off)
+    dtr = analytics.daily_time_record(sessions, compliance, emp_id, year, month, days_off=days_off)
 
     emp = emp_row.iloc[0]
     source, _ = db.effective_schedule(emp_id, min(last, today))
@@ -1127,7 +1130,7 @@ def render_dtr_view():
                 f"{month_name} {year} · schedule: {md_escape(source_text)}")
     total_minutes = float(compliance["minutes_late"].sum() + compliance["minutes_undertime"].sum()) if not compliance.empty else 0.0
     days = analytics.dtr_day_statuses(sessions, compliance, emp.to_dict(), db.list_schedule_rows(),
-                                      year, month, today)
+                                      year, month, today, days_off=days_off)
     counts = analytics.dtr_status_counts(days)
     absent_days = counts.get(analytics.DAY_ABSENT, 0) + counts.get(analytics.DAY_PART_ABSENT, 0)
     summary = [f"{counts.get(analytics.DAY_ON_TIME, 0)} on time",
@@ -1136,6 +1139,10 @@ def render_dtr_view():
                f"{counts.get(analytics.DAY_NO_TIME_OUT, 0)} forgot to time out"]
     if counts.get(analytics.DAY_UNSCHEDULED):
         summary.append(f"{counts[analytics.DAY_UNSCHEDULED]} attended without a schedule")
+    if counts.get(analytics.DAY_LEAVE):
+        summary.append(f"{counts[analytics.DAY_LEAVE]} on leave")
+    if counts.get(analytics.DAY_HOLIDAY):
+        summary.append(f"{counts[analytics.DAY_HOLIDAY]} holiday(s)")
     _section("Month at a glance")
     st.markdown(" · ".join(f"**{part}**" for part in summary))
     st.html(month_calendar_html(days, year, month, today=today))
@@ -1296,13 +1303,18 @@ def render_analytics_view():
 
     sessions = analytics.sessions_from_logs(logs)
     schedule_rows = AttendanceDatabase().list_schedule_rows()
-    compliance = analytics.schedule_compliance(
-        sessions, enrolled, schedule_rows, start, min(end, today), grace_minutes=int(grace),
-    )
     # The equally long period just before, for "compared with" deltas.
     prev_start, prev_end = analytics.previous_period(start, end)
+    # Holidays and approved leave from the earliest day used below (forecast
+    # history) to a week ahead (forecast).
+    days_off = DaysOff().days_off_map(min(prev_start, today - timedelta(days=59)),
+                                      max(end, today + timedelta(days=7)))
+    compliance = analytics.schedule_compliance(
+        sessions, enrolled, schedule_rows, start, min(end, today), grace_minutes=int(grace), days_off=days_off,
+    )
     prev_compliance = analytics.schedule_compliance(
         sessions, enrolled, schedule_rows, prev_start, min(prev_end, today), grace_minutes=int(grace),
+        days_off=days_off,
     )
     period = analytics.period_kpis(compliance, in_range)
     prev = analytics.period_kpis(prev_compliance, analytics.filter_range(daily, prev_start, prev_end, category_filter))
@@ -1521,7 +1533,7 @@ def render_analytics_view():
             compliance
             if hist_start == start and end >= today
             else analytics.schedule_compliance(
-                sessions, enrolled, schedule_rows, hist_start, today, grace_minutes=int(grace),
+                sessions, enrolled, schedule_rows, hist_start, today, grace_minutes=int(grace), days_off=days_off,
             )
         )
         model_info = predictive.fit_lateness_model(hist_compliance)
@@ -1529,6 +1541,7 @@ def render_analytics_view():
         upcoming_df = (
             predictive.predict_upcoming_lateness(
                 model_info, hist_compliance, enrolled, schedule_rows, from_date=today, horizon_days=7,
+                days_off=days_off,
             )
             if model_info["trained"] else pd.DataFrame(columns=predictive.UPCOMING_COLUMNS)
         )
@@ -1752,3 +1765,160 @@ def render_export_view():
             st.info("No records match the selected filter criteria.")
         else:
             st.info("No attendance records to export yet.")
+
+
+# ------------------------------------------------------------ leave & holidays
+
+LEAVE_TABLE_COLUMNS = {"id": "#", "employee_id": "Employee ID", "employee_name": "Name", "leave_type": "Type",
+                       "start_date": "From", "end_date": "To", "days": "Days", "status": "Status",
+                       "reason": "Reason", "resolved_by": "Decided by", "resolution_note": "Note"}
+
+
+def _clean_error(e):
+    """KeyError messages come wrapped in quotes."""
+    return str(e).strip("'\"")
+
+
+def render_leave_view():
+    inject_custom_css()
+    _header(
+        "Leave & Holidays",
+        "Days off that are not counted as absent.",
+        group="Personnel",
+    )
+    _show_flash("leave_flash")
+    days_off = DaysOff()
+    today = datetime.now().date()
+    leave = days_off.list_leave()
+    pending = [r for r in leave if r["status"] == "PENDING"]
+    on_leave_today = {r["employee_id"] for r in leave if r["status"] == "APPROVED"
+                      and r["start_date"] <= today.isoformat() <= r["end_date"]}
+    holidays_this_year = days_off.list_holidays(f"{today.year}-01-01", f"{today.year}-12-31")
+
+    m1, m2, m3 = st.columns(3)
+    with m1:
+        st.metric("Pending requests", len(pending), border=True)
+    with m2:
+        st.metric("On leave today", len(on_leave_today), border=True)
+    with m3:
+        st.metric(f"Holidays in {today.year}", len(holidays_this_year), border=True)
+    st.caption("Holidays and approved leave are left out of attendance: they never show as Absent and do not "
+               "lower anyone's attendance or on-time percentage.")
+
+    tab_leave, tab_holidays = st.tabs(["Leave", "Holidays"])
+    with tab_leave:
+        _section("Pending requests", first=True)
+        if not pending:
+            st.info("No pending leave requests.")
+        for r in pending:
+            lid = r["id"]
+            with st.container(border=True):
+                span = r["start_date"] if r["start_date"] == r["end_date"] else f"{r['start_date']} to {r['end_date']}"
+                st.markdown(
+                    f"**Leave #{lid}** · {md_escape(r['employee_id'])} — {md_escape(r.get('employee_name') or 'Unknown')}  \n"
+                    f"{md_escape(r['leave_type'])} · {md_escape(span)} ({r['days']} day{'s' if r['days'] != 1 else ''})"
+                    f" · asked {md_escape(r['created_at'][:16])}"
+                )
+                st.caption(f"Reason: {md_escape(r['reason'])}")
+                note = st.text_input("Decision note (optional)", key=f"leave_note_{lid}")
+                col_ok, col_no = st.columns(2)
+                approve = col_ok.button("Approve", key=f"leave_approve_{lid}", type="primary", use_container_width=True)
+                reject = col_no.button("Decline", key=f"leave_reject_{lid}", use_container_width=True)
+                try:
+                    if approve:
+                        days_off.approve_leave(lid, actor=DASHBOARD_ACTOR, note=note)
+                        st.session_state["leave_flash"] = f"Leave #{lid} approved."
+                        st.rerun()
+                    elif reject:
+                        days_off.reject_leave(lid, actor=DASHBOARD_ACTOR, note=note)
+                        st.session_state["leave_flash"] = f"Leave #{lid} declined."
+                        st.rerun()
+                except (ValueError, KeyError) as e:
+                    st.error(f"Leave #{lid}: {_clean_error(e)}")
+
+        with st.expander("Record leave for an employee"):
+            st.caption("For leave HR already approved (a paper form, or past leave). It is approved at once.")
+            employees = AttendanceDatabase().list_employees()
+            if not employees:
+                st.info("No employees are enrolled yet.")
+            else:
+                with st.form("record_leave", clear_on_submit=True):
+                    emp_choice = st.selectbox("Employee", _employee_choices(employees))
+                    leave_type = st.selectbox("Type", LEAVE_TYPES)
+                    c_from, c_to = st.columns(2)
+                    start = c_from.date_input("From", value=today)
+                    end = c_to.date_input("To", value=today)
+                    reason = st.text_input("Reason", max_chars=300)
+                    submitted = st.form_submit_button("Record leave", type="primary")
+                if submitted:
+                    try:
+                        lid = days_off.request_leave(
+                            _choice_id(emp_choice), start, end, leave_type, reason=reason,
+                            submitted_by=DASHBOARD_ACTOR, approved_by=DASHBOARD_ACTOR)
+                        st.session_state["leave_flash"] = f"Leave #{lid} recorded for {_choice_id(emp_choice)}."
+                        st.rerun()
+                    except (ValueError, KeyError) as e:
+                        st.error(_clean_error(e))
+
+        _section("All leave")
+        if not leave:
+            st.info("No leave yet.")
+        else:
+            table = pd.DataFrame(leave)[list(LEAVE_TABLE_COLUMNS)].rename(columns=LEAVE_TABLE_COLUMNS)
+            table["Status"] = table["Status"].str.capitalize()
+            st.dataframe(table, hide_index=True, use_container_width=True)
+            active = [r for r in leave if r["status"] in ("PENDING", "APPROVED")]
+            if active:
+                c_pick, c_btn = st.columns([3, 1], vertical_alignment="bottom")
+                pick = c_pick.selectbox(
+                    "Cancel leave (for example entered by mistake)",
+                    [f"#{r['id']} · {r['employee_id']} · {r['start_date']}" for r in active], key="leave_cancel_pick")
+                if c_btn.button("Cancel leave", key="leave_cancel", use_container_width=True):
+                    lid = int(pick.split(" ")[0][1:])
+                    try:
+                        days_off.cancel_leave(lid, actor=DASHBOARD_ACTOR)
+                        st.session_state["leave_flash"] = f"Leave #{lid} cancelled; those days count normally again."
+                        st.rerun()
+                    except (ValueError, KeyError) as e:
+                        st.error(_clean_error(e))
+
+    with tab_holidays:
+        _section("Add a holiday", first=True)
+        with st.form("add_holiday", clear_on_submit=True):
+            c_day, c_name = st.columns([1, 2])
+            h_day = c_day.date_input("Date", value=today)
+            h_name = c_name.text_input("Name", placeholder="For example: Foundation Day (no classes)", max_chars=80)
+            add = st.form_submit_button("Add holiday", type="primary")
+        if add:
+            try:
+                days_off.add_holiday(h_day, h_name, actor=DASHBOARD_ACTOR)
+                st.session_state["leave_flash"] = f"{h_day:%b %d, %Y} is now a holiday."
+                st.rerun()
+            except ValueError as e:
+                st.error(str(e))
+        year = st.selectbox("Year", [today.year + 1, today.year, today.year - 1], index=1, key="holiday_year")
+        known = {h["day"] for h in days_off.list_holidays()}
+        missing = [(d, n) for d, n in ph_regular_holidays(year) if d.isoformat() not in known]
+        if st.button(f"Add the Philippine regular holidays for {year}" + (f" ({len(missing)})" if missing else ""),
+                     icon=":material/event:", disabled=not missing, key="add_ph_holidays"):
+            for d, n in missing:
+                days_off.add_holiday(d, n, actor=DASHBOARD_ACTOR)
+            st.session_state["leave_flash"] = f"Added {len(missing)} regular holiday(s) for {year}."
+            st.rerun()
+        st.caption("Adds the regular holidays with fixed rules (New Year's Day, Holy Week, Araw ng Kagitingan, "
+                   "Labor Day, Independence Day, National Heroes Day, Bonifacio Day, Christmas, Rizal Day). "
+                   "Eid holidays and special non-working days change every year: add them from the proclamation.")
+
+        _section(f"Holidays in {year}")
+        rows = days_off.list_holidays(f"{year}-01-01", f"{year}-12-31")
+        if not rows:
+            st.info(f"No holidays for {year} yet.")
+        for h in rows:
+            day = datetime.strptime(h["day"], "%Y-%m-%d").date()
+            c_date, c_name, c_del = st.columns([2, 5, 1], vertical_alignment="center")
+            c_date.markdown(f"**{day:%a, %b %d}**")
+            c_name.markdown(md_escape(h["name"]))
+            if c_del.button("", icon=":material/delete:", key=f"holiday_del_{h['day']}", help="Remove this holiday"):
+                days_off.remove_holiday(day, actor=DASHBOARD_ACTOR)
+                st.session_state["leave_flash"] = f"Removed the holiday on {day:%b %d, %Y}."
+                st.rerun()

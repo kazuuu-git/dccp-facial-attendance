@@ -121,7 +121,7 @@ except Exception as e:
     ) from e
 
 # Diagnostics mode reads enrolled identities through a read-only connection only.
-from src.database import readonly_roster
+from src.database import backup, readonly_roster
 from src.database.readonly_roster import ReadOnlyEmployeeRoster
 
 GREEN = (0, 200, 0)
@@ -237,6 +237,12 @@ def run_attendance_scanner(
         roster = ReadOnlyEmployeeRoster()
     else:
         db = AttendanceDatabase()
+        try:
+            saved = backup.auto_backup_if_due(db)
+            if saved:
+                print(f"[INFO] Daily database backup saved: {saved.name}")
+        except Exception as e:  # a backup problem must never stop attendance
+            print(f"[WARN] Daily database backup failed: {e}")
     liveness_engine = PassiveLivenessEngine()
     recognition_engine = FaceRecognitionEngine()
 

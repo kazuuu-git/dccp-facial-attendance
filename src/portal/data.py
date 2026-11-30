@@ -14,6 +14,7 @@ import pandas as pd
 
 from src.dashboard import analytics
 from src.database import schedule_rules
+from src.database.days_off import DaysOff, day_off
 from src.database.db_manager import AttendanceDatabase
 
 LOG_COLUMNS = ["employee_id", "full_name", "category", "date", "time_in", "time_out", "spoof_status"]
@@ -58,6 +59,15 @@ class EmployeeData:
         self.employees = pd.DataFrame([self.employee]) if self.employee else pd.DataFrame()
 
     # ------------------------------------------------------------ helpers
+    def days_off(self, start: date, end: date) -> dict:
+        """Holidays and this employee's approved leave in [start, end]."""
+        return {k: v for k, v in DaysOff(self.db).days_off_map(start, end).items()
+                if not isinstance(k, tuple) or k[0] == self.employee_id}
+
+    def day_off(self, day: date):
+        """("Holiday", name) or ("On leave", type) for that day, else None."""
+        return day_off(self.days_off(day, day), self.employee_id, day)
+
     def blocks_on(self, day: date) -> List[dict]:
         return schedule_rules.effective_blocks(self.schedule_rows, self.employee_id,
                                                (self.employee or {}).get("category"), day)[1]
@@ -66,7 +76,8 @@ class EmployeeData:
         if self.employees.empty:
             return pd.DataFrame(columns=analytics.COMPLIANCE_COLUMNS)
         return analytics.schedule_compliance(self.sessions, self.employees, self.schedule_rows, start,
-                                             min(end, self.today), now=self.now)
+                                             min(end, self.today), now=self.now,
+                                             days_off=self.days_off(start, end))
 
     def sessions_on(self, day: date) -> pd.DataFrame:
         if self.sessions.empty:
@@ -75,7 +86,9 @@ class EmployeeData:
 
     # -------------------------------------------------------------- home
     def today_blocks(self) -> List[dict]:
-        """Today's classes/work blocks with what the scanner recorded, in time order."""
+        """Today's classes/work blocks with what the scanner recorded, in time order (none on a day off)."""
+        if self.day_off(self.today):
+            return []
         blocks = self.blocks_on(self.today)
         todays = self.sessions_on(self.today)
         comp = self.compliance(self.today, self.today)
@@ -145,12 +158,14 @@ class EmployeeData:
         last = date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1)
         comp = self.compliance(first, last)
         return analytics.dtr_day_statuses(self.sessions, comp, self.employee or {"employee_id": self.employee_id},
-                                          self.schedule_rows, year, month, self.today)
+                                          self.schedule_rows, year, month, self.today,
+                                          days_off=self.days_off(first, last))
 
     def day_detail(self, day: date) -> dict:
         comp = self.compliance(day, day)
         rows = comp.to_dict("records") if not comp.empty else []
         return {
+            "off": self.day_off(day),
             "blocks": [{"label": r["block"] or "Scheduled block",
                         "when": span12(*r["scheduled"].split("-")),
                         "status": _status_from_result(r["result"]), "note": _result_note(r)} for r in rows],
@@ -174,16 +189,17 @@ class EmployeeData:
         first = date(year, month, 1)
         last = date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1)
         return analytics.daily_time_record(self.sessions, self.compliance(first, last), self.employee_id,
-                                           year, month)
+                                           year, month, days_off=self.days_off(first, last))
 
     # ---------------------------------------------------------- schedule
     def week(self) -> List[dict]:
         """This week (Monday to Sunday) with each day's blocks."""
         monday = self.today - timedelta(days=self.today.weekday())
+        off = self.days_off(monday, monday + timedelta(days=6))
         days = []
         for i in range(7):
             day = monday + timedelta(days=i)
-            days.append({"date": day, "is_today": day == self.today,
+            days.append({"date": day, "is_today": day == self.today, "off": day_off(off, self.employee_id, day),
                          "blocks": [{"label": b.get("label") or "Scheduled block",
                                      "when": span12(b["start"], b["end"])} for b in self.blocks_on(day)]})
         return days
@@ -195,6 +211,12 @@ class EmployeeData:
                 "none": "No schedule yet"}[source]
 
     # ----------------------------------------------------------- profile
+    def leave(self) -> List[dict]:
+        return DaysOff(self.db).list_leave(employee_id=self.employee_id)
+
+    def upcoming_holidays(self, days: int = 60) -> List[dict]:
+        return DaysOff(self.db).list_holidays(self.today, self.today + timedelta(days=days))
+
     def tickets(self) -> List[dict]:
         return [t for t in self.db.list_tickets() if t["employee_id"] == self.employee_id]
 

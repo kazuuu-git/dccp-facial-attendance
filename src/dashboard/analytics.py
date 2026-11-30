@@ -13,6 +13,7 @@ from typing import Dict, Optional
 import pandas as pd
 
 from src.database import schedule_rules
+from src.database.days_off import KIND_HOLIDAY, KIND_LEAVE, day_off
 
 TIME_FORMAT = "%Y-%m-%d %I:%M:%S %p"
 DEFAULT_START_TIME = time(8, 0)
@@ -217,6 +218,7 @@ def schedule_compliance(
     end: date,
     now: Optional[datetime] = None,
     grace_minutes: int = schedule_rules.DEFAULT_GRACE_MINUTES,
+    days_off: Optional[dict] = None,
 ) -> pd.DataFrame:
     """
     Compares each enrolled employee's sessions with their schedule, block by block.
@@ -225,7 +227,9 @@ def schedule_compliance(
     starts within [block start - EARLY_MINUTES, block end) is matched to it.
     Results combine: "Late" (arrived after start + grace), "Undertime" (left
     before end - grace), "Missing time-out", or "On time"; no session = "Absent".
-    Days before an employee was enrolled are skipped.
+    Days before an employee was enrolled are skipped, and so are holidays and
+    approved leave (`days_off`, from DaysOff.days_off_map): nobody is expected
+    then, so those blocks are not counted at all.
     """
     now = now or datetime.now()
     if employees.empty:
@@ -241,6 +245,9 @@ def schedule_compliance(
         category = emp.get("category")
         day = first_day
         while day <= end:
+            if day_off(days_off, emp["employee_id"], day):
+                day += timedelta(days=1)
+                continue
             _, blocks = schedule_rules.effective_blocks(schedule_rows, emp["employee_id"], category, day)
             day_sessions = by_emp_day.get((emp["employee_id"], day))
             used = set()
@@ -305,11 +312,12 @@ def compliance_summary(compliance: pd.DataFrame) -> pd.DataFrame:
 
 
 def daily_time_record(sessions: pd.DataFrame, compliance: pd.DataFrame, employee_id: str,
-                      year: int, month: int) -> pd.DataFrame:
+                      year: int, month: int, days_off: Optional[dict] = None) -> pd.DataFrame:
     """
     Monthly Daily Time Record: for each day of the month,
     AM arrival/departure, PM arrival/departure, and undertime (tardiness plus
-    early departure, from the schedule) in hours and minutes.
+    early departure, from the schedule) in hours and minutes. A holiday or
+    leave day with no scans says so in the AM Arrival column, as on a paper DTR.
     """
     first = date(year, month, 1)
     last = (date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1))
@@ -331,10 +339,13 @@ def daily_time_record(sessions: pd.DataFrame, compliance: pd.DataFrame, employee
         if not emp_comp.empty:
             comp_day = emp_comp[emp_comp["date"] == day]
             minutes = float(comp_day["minutes_late"].sum() + comp_day["minutes_undertime"].sum())
+        off = day_off(days_off, employee_id, day)
         rows.append({
             "Day": day.day,
             "Weekday": WEEKDAYS[day.weekday()],
-            "AM Arrival": fmt(am_s["in_dt"]) if am_s is not None else "",
+            "AM Arrival": fmt(am_s["in_dt"]) if am_s is not None else (
+                off[1].upper() if off and off[0] == KIND_HOLIDAY and pm_s is None else
+                "ON LEAVE" if off and pm_s is None else ""),
             "AM Departure": fmt(am_s["out_dt"]) if am_s is not None else "",
             "PM Arrival": fmt(pm_s["in_dt"]) if pm_s is not None else "",
             "PM Departure": fmt(pm_s["out_dt"]) if pm_s is not None else "",
@@ -501,6 +512,8 @@ DAY_NO_TIME_OUT = "No time-out"
 DAY_ABSENT = "Absent"
 DAY_PART_ABSENT = "Partly absent"
 DAY_UNSCHEDULED = "Attended, not scheduled"
+DAY_HOLIDAY = KIND_HOLIDAY
+DAY_LEAVE = KIND_LEAVE
 DAY_SCHEDULED = "Scheduled"      # today/future blocks not finished yet
 DAY_NO_SCHEDULE = "No schedule"
 DAY_NOT_ENROLLED = "Not enrolled yet"
@@ -516,12 +529,14 @@ def _span12(start, end) -> str:
 
 
 def dtr_day_statuses(sessions: pd.DataFrame, compliance: pd.DataFrame, employee: dict,
-                     schedule_rows: list, year: int, month: int, today: date) -> pd.DataFrame:
+                     schedule_rows: list, year: int, month: int, today: date,
+                     days_off: Optional[dict] = None) -> pd.DataFrame:
     """
     One row per day of the month for the DTR calendar: a status from that day's
     scheduled blocks (the same results as schedule_compliance), the day's
     in/out times, and detail lines for hovering. Status order of importance:
     absent (all blocks) > partly absent > late / left early > no time-out > on time.
+    Holidays and approved leave (`days_off`) show as such, with any scans.
     """
     first = date(year, month, 1)
     last = date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1)
@@ -549,8 +564,12 @@ def dtr_day_statuses(sessions: pd.DataFrame, compliance: pd.DataFrame, employee:
             label = f"{r['block']} " if r["block"] else ""
             details.append(f"{label}({_span12(*r['scheduled'].split('-'))}): {r['result']}" + (f", {', '.join(extra)}" if extra else ""))
 
+        off = day_off(days_off, emp_id, day)
         if enrolled_on and day < enrolled_on:
             status = DAY_NOT_ENROLLED
+        elif off:
+            status = off[0]
+            details = [off[1]] + (["Came in anyway"] if times else [])
         elif not comp.empty:
             res = comp["result"].astype(str)
             if (res == RESULT_ABSENT).all():

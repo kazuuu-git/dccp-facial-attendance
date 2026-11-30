@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 
 from src.database import schedule_rules
+from src.database.days_off import day_off
 
 MIN_TRAINING_BLOCKS = 12
 MIN_CLASS_EXAMPLES = 2
@@ -409,10 +410,12 @@ def predict_upcoming_lateness(
     from_date: Optional[date] = None,
     horizon_days: int = 7,
     now: Optional[datetime] = None,
+    days_off: Optional[dict] = None,
 ) -> pd.DataFrame:
     """
     Predicts chance of arriving late (%) and a plain-English reason for every
     upcoming scheduled block across enrolled employees over `horizon_days`.
+    Holidays and approved leave (`days_off`) are skipped.
     """
     if not model_info.get("trained") or employees.empty or model_info.get("_params") is None:
         return pd.DataFrame(columns=UPCOMING_COLUMNS)
@@ -439,6 +442,8 @@ def predict_upcoming_lateness(
         for emp in employees.to_dict("records"):
             emp_id = emp["employee_id"]
             category = emp.get("category")
+            if day_off(days_off, emp_id, day):
+                continue
             _, blocks = schedule_rules.effective_blocks(schedule_rows, emp_id, category, day)
             if not blocks:
                 continue

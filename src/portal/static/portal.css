@@ -11,6 +11,7 @@
   --ok: #15803d; --ok-soft: rgba(22, 163, 74, .12); --late: #b45309; --late-soft: rgba(217, 119, 6, .14);
   --absent: #b91c1c; --absent-soft: rgba(220, 38, 38, .11); --noout: #7e22ce; --noout-soft: rgba(147, 51, 234, .11);
   --extra: #2563eb; --extra-soft: rgba(37, 99, 235, .10); --pending: #8a8f9c; --today: #ca9a00;
+  --leave: #0f766e; --leave-soft: rgba(13, 148, 136, .12); --holiday: #475569; --holiday-soft: rgba(100, 116, 139, .14);
   --btn: #2563eb; --btn-ink: #ffffff;
   --radius: 10px; --radius-sm: 8px;
 }
@@ -25,6 +26,7 @@
     --ok: #4ade80; --ok-soft: rgba(22, 163, 74, .16); --late: #fbbf24; --late-soft: rgba(217, 119, 6, .18);
     --absent: #f87171; --absent-soft: rgba(220, 38, 38, .16); --noout: #c084fc; --noout-soft: rgba(147, 51, 234, .16);
     --extra: #60a5fa; --extra-soft: rgba(37, 99, 235, .16); --pending: #8c90a0; --today: #ca9a00;
+    --leave: #2dd4bf; --leave-soft: rgba(13, 148, 136, .18); --holiday: #a3b1c6; --holiday-soft: rgba(148, 163, 184, .16);
     --btn: #2563eb; --btn-ink: #ffffff;
   }
 }
@@ -37,6 +39,7 @@
   --ok: #4ade80; --ok-soft: rgba(22, 163, 74, .16); --late: #fbbf24; --late-soft: rgba(217, 119, 6, .18);
   --absent: #f87171; --absent-soft: rgba(220, 38, 38, .16); --noout: #c084fc; --noout-soft: rgba(147, 51, 234, .16);
   --extra: #60a5fa; --extra-soft: rgba(37, 99, 235, .16); --pending: #8c90a0; --today: #ca9a00;
+  --leave: #2dd4bf; --leave-soft: rgba(13, 148, 136, .18); --holiday: #a3b1c6; --holiday-soft: rgba(148, 163, 184, .16);
   --btn: #2563eb; --btn-ink: #ffffff;
 }
 
@@ -96,6 +99,8 @@ h1 { font-size: 1.5rem; margin: 6px 2px 4px; letter-spacing: -.01em; }
 .pill.noout { color: var(--noout); background: var(--noout-soft); }
 .pill.active, .pill.extra { color: var(--accent); background: var(--accent-soft); }
 .pill.upcoming, .pill.waiting, .pill.pending { color: var(--muted); background: var(--soft); }
+.pill.leave { color: var(--leave); background: var(--leave-soft); }
+.pill.holiday { color: var(--holiday); background: var(--holiday-soft); }
 
 /* Timeline (today's blocks, day detail) */
 .timeline { list-style: none; margin: 0; padding: 0; }
@@ -124,6 +129,8 @@ h1 { font-size: 1.5rem; margin: 6px 2px 4px; letter-spacing: -.01em; }
 .dot.absent { background: var(--absent); }
 .dot.noout { background: var(--noout); }
 .dot.extra { background: var(--extra); }
+.dot.leave { background: var(--leave); }
+.dot.holiday { background: var(--holiday); }
 
 /* Reminders */
 .notes { list-style: none; margin: 0; padding: 0; }
@@ -177,6 +184,16 @@ h1 { font-size: 1.5rem; margin: 6px 2px 4px; letter-spacing: -.01em; }
 .agenda .blk .t { font-weight: 600; font-size: .9rem; }
 .agenda .blk .l { color: var(--muted); font-size: .86rem; overflow-wrap: anywhere; }
 .agenda .free { color: var(--muted); font-size: .9rem; padding-top: 2px; }
+.agenda .off { border-radius: 10px; padding: 8px 10px; font-weight: 600; font-size: .9rem; }
+.agenda .off.leave { color: var(--leave); background: var(--leave-soft); }
+.agenda .off.holiday { color: var(--holiday); background: var(--holiday-soft); }
+.agenda .off + .blk { margin-top: 6px; opacity: .55; }
+.day-off { display: flex; align-items: center; gap: 10px; }
+.dates { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.dates input { min-width: 0; padding-left: 10px; padding-right: 8px; }
+.req form { display: inline; }
+.req > .pill { align-self: flex-start; }
+.req button.link { padding: 6px 0 0; font-size: .86rem; }
 
 /* Profile */
 .person { display: flex; gap: 14px; align-items: center; }
@@ -208,10 +225,10 @@ details.request[open] summary { margin-bottom: 6px; }
 
 /* Forms */
 label { display: block; font-weight: 600; font-size: .9rem; margin: 14px 0 6px; }
-input, textarea { width: 100%; font: inherit; font-size: 16px; padding: 12px; border-radius: var(--radius-sm);
+input, textarea, select { width: 100%; font: inherit; font-size: 16px; padding: 12px; border-radius: var(--radius-sm);
   border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
 textarea { min-height: 84px; resize: vertical; }
-input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
+input:focus, textarea:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
 button { font: inherit; cursor: pointer; }
 .btn { display: inline-flex; justify-content: center; align-items: center; gap: 8px; width: 100%; margin-top: 18px;
   padding: 13px; border: 0; border-radius: 12px; background: var(--btn); color: var(--btn-ink); font-weight: 700;

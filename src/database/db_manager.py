@@ -319,6 +319,38 @@ class AttendanceDatabase:
             )
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_portal_sessions_emp ON portal_sessions(employee_id);")
 
+            # 8. Holidays (no one is expected at work) and leave (one employee
+            #    is excused). See src/database/days_off.py.
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS holidays (
+                    day TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    created_by TEXT NOT NULL
+                );
+                """
+            )
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS leave_requests (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    employee_id TEXT NOT NULL,
+                    start_date TEXT NOT NULL,
+                    end_date TEXT NOT NULL,
+                    leave_type TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'PENDING',
+                    submitted_by TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    resolved_at TEXT,
+                    resolved_by TEXT,
+                    resolution_note TEXT
+                );
+                """
+            )
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_leave_emp ON leave_requests(employee_id, status);")
+
     # ------------------------------------------------------------------ audit
 
     @staticmethod
@@ -1073,6 +1105,7 @@ class AttendanceDatabase:
                 cursor.execute("DELETE FROM portal_accounts;")
                 cursor.execute("DELETE FROM portal_sessions;")
                 cursor.execute("DELETE FROM tickets;")
+                cursor.execute("DELETE FROM leave_requests;")
                 cursor.execute("DELETE FROM schedule_blocks WHERE owner_type = ?;", (schedule_rules.OWNER_EMPLOYEE,))
                 print("[DB] Cleared all enrolled employee profiles.")
             if clear_logs or clear_employees:

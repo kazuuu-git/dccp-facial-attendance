@@ -1,6 +1,7 @@
 import streamlit as st
 from src.dashboard import ui_views
-from src.database import test_data
+from src.database import backup, test_data
+from src.database.days_off import DaysOff
 from src.database.db_manager import AttendanceDatabase
 
 st.set_page_config(
@@ -15,6 +16,47 @@ st.set_page_config(
                  "and the Daily Time Record.",
     },
 )
+
+def render_backups(db):
+    """Sidebar: back up now, and restore a backup (asks for confirmation)."""
+    backups = backup.list_backups(db)
+    flash = st.session_state.pop("backup_flash", None)
+    if flash:
+        st.success(flash)
+    if backups:
+        st.caption(f"Last backup: {backups[0]['created']:%b %d, %I:%M %p}. A backup is made every day; "
+                   f"the newest {backup.KEEP_BACKUPS} are kept in {backup.backup_dir(db)}.")
+    else:
+        st.caption(f"No backups yet. They are saved in {backup.backup_dir(db)}.")
+    if st.button("Back up now", icon=":material/save:", use_container_width=True, key="backup_now"):
+        path = backup.create_backup(db, reason="manual", actor=ui_views.DASHBOARD_ACTOR)
+        st.session_state["backup_flash"] = f"Saved {path.name}."
+        st.rerun()
+    if not backups:
+        return
+    labels = {f"{b['created']:%b %d, %Y %I:%M %p} · {b['reason']}": b["name"] for b in backups}
+    choice = st.selectbox("Restore a backup", list(labels), index=None, placeholder="Choose a backup",
+                          key="restore_choice")
+    if choice:
+        ok, details = backup.check_backup(backup.backup_dir(db) / labels[choice])
+        if not ok:
+            st.error(details)
+            return
+        st.caption(f"This backup has {details}.")
+        sure = st.checkbox("Replace all current records with this backup", key="restore_confirm")
+        if st.button("Restore", icon=":material/restore:", disabled=not sure, use_container_width=True,
+                     key="restore_backup"):
+            try:
+                safety = backup.restore_backup(db, labels[choice], actor=ui_views.DASHBOARD_ACTOR)
+            except (KeyError, ValueError) as e:
+                st.error(str(e).strip("'\""))
+                return
+            st.session_state["backup_flash"] = (f"Restored the backup from {choice.split(' · ')[0]}. "
+                                                f"The records from before are saved as {safety.name}.")
+            for key in ("restore_choice", "restore_confirm"):
+                st.session_state.pop(key, None)
+            st.rerun()
+
 
 def main():
     st.markdown("""
@@ -93,6 +135,10 @@ def main():
                 "func": ui_views.render_schedules_view,
                 "icon": ":material/calendar_month:"
             },
+            "Leave & Holidays": {
+                "func": ui_views.render_leave_view,
+                "icon": ":material/event_busy:"
+            },
         },
         "Records": {
             "Analytics": {
@@ -120,9 +166,15 @@ def main():
 
     # Pending tickets and open security alerts are counted next to their pages.
     db = AttendanceDatabase()
+    try:
+        backup.auto_backup_if_due(db)
+    except Exception as e:  # never block the dashboard over a backup problem
+        st.sidebar.warning(f"Daily backup failed: {e}")
     pending_tickets = len(db.list_tickets(status="PENDING"))
     open_alerts = sum(not a["acknowledged"] for a in db.find_security_alerts())
+    pending_leave = len(DaysOff(db).list_leave(status="PENDING"))
     badges = {"Tickets": f" ({pending_tickets})" if pending_tickets else "",
+              "Leave & Holidays": f" ({pending_leave})" if pending_leave else "",
               "Live Attendance Logs": f" (⚠ {open_alerts})" if open_alerts else ""}
 
     # 2. Apply the 'icon' parameter directly to the buttons
@@ -143,6 +195,9 @@ def main():
                 st.rerun()
 
     st.sidebar.markdown("---")
+    with st.sidebar.expander("Backups", icon=":material/backup:"):
+        render_backups(db)
+
     st.sidebar.subheader("⚙️ Testing Controls")
     
     with st.sidebar.expander("Test Data"):
@@ -184,14 +239,17 @@ def main():
     with st.sidebar.expander("Reset Database / Logs"):
         st.caption("Convenient shortcuts for capstone testing cycles:")
         # You can add Material Icons to the testing buttons as well!
+        st.caption("A backup is saved first, so a reset can be undone under Backups.")
         if st.button("Clear Logs Only", icon=":material/delete_sweep:", use_container_width=True):
             db = AttendanceDatabase()
+            backup.create_backup(db, reason="before-reset")
             db.reset_database(clear_employees=False, clear_logs=True, actor=ui_views.DASHBOARD_ACTOR)
             st.success("Attendance logs cleared!")
             st.rerun()
 
         if st.button("Reset Everything", type="primary", icon=":material/warning:", use_container_width=True, key="reset_everything"):
             db = AttendanceDatabase()
+            backup.create_backup(db, reason="before-reset")
             db.reset_database(clear_employees=True, clear_logs=True, actor=ui_views.DASHBOARD_ACTOR)
             st.warning("Database completely reset!")
             st.rerun()

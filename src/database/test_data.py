@@ -13,6 +13,7 @@ removed without touching real records:
   Sunday make-up class (attended without a schedule);
 - blocked attempts, including a recent burst that raises a security alert;
 - example ticket requests;
+- upcoming leave (one approved, one pending);
 - employee portal accounts for every TEST- employee, all with the password
   TEST_PORTAL_PASSWORD below (already set, no first-login change needed).
 
@@ -101,6 +102,7 @@ def clear_test_data(db: AttendanceDatabase, actor: str = SYSTEM_ACTOR) -> Dict[s
         for key, sql in (
             ("logs_removed", "DELETE FROM logs WHERE employee_id GLOB ?;"),
             ("tickets_removed", "DELETE FROM tickets WHERE employee_id GLOB ?;"),
+            ("leave_removed", "DELETE FROM leave_requests WHERE employee_id GLOB ?;"),
             ("portal_accounts_removed", "DELETE FROM portal_accounts WHERE employee_id GLOB ?;"),
             ("portal_sessions_removed", "DELETE FROM portal_sessions WHERE employee_id GLOB ?;"),
             ("schedule_blocks_removed",
@@ -239,7 +241,24 @@ def load_test_data(
     counts["tickets"] = len(db.create_example_tickets(
         actor=actor, employee_ids=[e[0] for e in TEST_EMPLOYEES]))
     counts["portal_accounts"] = _create_portal_accounts(db, actor, now)
+    counts["leave"] = _create_leave(db, actor, now.date())
     return counts
+
+
+def _create_leave(db: AttendanceDatabase, actor: str, today: date) -> int:
+    """
+    Upcoming leave only, so the generated attendance history (DAY_PATTERN) is
+    unchanged: approved leave for TEST-N01 and a pending request from TEST-F01
+    for HR to decide.
+    """
+    from src.database.days_off import DaysOff
+
+    days_off = DaysOff(db)
+    days_off.request_leave("TEST-N01", today + timedelta(days=3), today + timedelta(days=4), "Vacation leave",
+                           reason="TEST: Family trip.", submitted_by=actor, approved_by=actor, today=today)
+    days_off.request_leave("TEST-F01", today + timedelta(days=8), today + timedelta(days=8), "Sick leave",
+                           reason="TEST: Medical check-up.", submitted_by="Employee TEST-F01 (portal)", today=today)
+    return 2
 
 
 def _create_portal_accounts(db: AttendanceDatabase, actor: str, now: datetime) -> int:
