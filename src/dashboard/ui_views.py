@@ -1636,9 +1636,9 @@ def render_analytics_view():
                 },
             )
             st.download_button(
-                "Download retention-risk watchlist (CSV)",
+                "Download check-in watchlist (CSV)",
                 data=export_utils.convert_df_to_csv(retention_df),
-                file_name=f"retention_risk_watchlist_{today:%Y%m%d}.csv",
+                file_name=f"checkin_watchlist_{today:%Y%m%d}.csv",
                 mime="text/csv",
                 key="analytics_retention_risk_csv",
             )

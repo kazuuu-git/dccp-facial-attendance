@@ -4,7 +4,8 @@ Predictive attendance analytics presented in plain, HR-friendly terms:
      statistical classification model trained on past schedule compliance to
      estimate each upcoming block's chance of starting late and explain the
      main reason in everyday language.
-  2. Employees needing a check-in (Attendance & Retention-Risk Watchlist):
+  2. Employees needing a check-in (attendance check-in watchlist; it does not
+     predict resignations, only attendance patterns worth a follow-up):
      combines absence rate, recent pattern changes, late arrivals, and early
      departures / missing time-outs into a simple 0-100 attention score.
 
