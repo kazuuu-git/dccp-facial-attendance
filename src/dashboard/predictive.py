@@ -36,17 +36,26 @@ EFFECT_INCREASES = "Increases late risk"
 EFFECT_REDUCES = "Helps arrive on time"
 EFFECT_NEUTRAL = "Little effect"
 
-# Short labels so horizontal x-axis ticks fit cleanly without '...' truncation
+# Short labels so horizontal x-axis ticks fit cleanly without '...' truncation.
+# The factors do not overlap: an earlier version also had "recent 7-day late
+# rate" (overlaps past habit) and the start hour as a number (overlaps the
+# morning/afternoon flags). Overlapping factors split their effect in odd
+# directions, e.g. "Recent streak: helps arrive on time".
 FEATURE_SPEC: List[Tuple[str, str]] = [
     ("prior_late_rate", "Past late habit"),
-    ("recent_7d_late_rate", "Recent streak"),
     ("is_early_morning", "Before 8:30 AM"),
     ("is_afternoon", "Afternoon shift"),
-    ("start_hour", "Later start time"),
     ("is_monday", "Monday"),
     ("is_fri_or_sat", "Fri / Sat"),
     ("multi_block_day", "Split schedule"),
 ]
+FEATURE_KEYS = [key for key, _ in FEATURE_SPEC]
+
+# Forecast reliability from the ranking score (AUC) on held-out shifts:
+# 0.5 is no better than chance, 1.0 is perfect.
+RELIABILITY_GOOD = "Good"
+RELIABILITY_FAIR = "Fair"
+RELIABILITY_WEAK = "Weak"
 
 UPCOMING_COLUMNS = [
     "Date", "Day", "Employee ID", "Name", "Category", "Class / Shift", "Time",
@@ -147,15 +156,14 @@ def _feature_vector(
     weekday: int,
     blocks_that_day: int,
 ) -> np.ndarray:
+    # recent_total / recent_late are kept in the signature for callers but are
+    # no longer a model factor (see FEATURE_SPEC).
     prior_rate = (prior_late + 1.0) / (prior_total + 4.0)
-    recent_rate = (recent_late + 0.5) / (recent_total + 2.0)
     return np.array(
         [
             prior_rate,
-            recent_rate,
             1.0 if start_hour < 8.5 else 0.0,
             1.0 if start_hour >= 13.0 else 0.0,
-            start_hour,
             1.0 if weekday == 0 else 0.0,
             1.0 if weekday in (4, 5) else 0.0,
             1.0 if blocks_that_day >= 2 else 0.0,
@@ -210,6 +218,21 @@ def _build_training_examples(compliance: pd.DataFrame) -> Tuple[np.ndarray, np.n
             emp_day_history.setdefault(row.employee_id, []).append((day, int(row.is_late)))
 
     return np.vstack(X_rows), np.array(y_rows, dtype=np.float64)
+
+
+def reliability_label(auc: Optional[float]) -> str:
+    """
+    Plain-English reliability from the ranking score. Accuracy is not used:
+    when most shifts are on time, always guessing "on time" already scores
+    high, so accuracy can look good even for a useless forecast.
+    """
+    if auc is None:
+        return RELIABILITY_WEAK
+    if auc >= 0.75:
+        return RELIABILITY_GOOD
+    if auc >= 0.65:
+        return RELIABILITY_FAIR
+    return RELIABILITY_WEAK
 
 
 def _strength_label(share_pct: float) -> str:
@@ -294,7 +317,9 @@ def fit_lateness_model(compliance: pd.DataFrame, l2_penalty: float = 1.0) -> dic
 
     metrics = {
         "evaluation": eval_scheme,
+        "reliability": reliability_label(auc),
         "accuracy_pct": round(acc, 1),
+        "always_on_time_accuracy_pct": round(float((1.0 - y.mean()) * 100.0), 1),
         "roc_auc": round(auc, 3) if auc is not None else None,
         "brier_score": round(brier, 3),
         "base_late_rate_pct": round(float(y.mean() * 100.0), 1),
@@ -330,44 +355,41 @@ def _explain_block_prediction(
             return f"Usually on time ({prior_total - prior_late} of {prior_total} shifts)"
         return "Low typical risk for this time slot"
 
+    start_12h = schedule_rules.format_12h(start_str)
+    start_hour = _parse_start_hour(start_str)
     descriptions = {
-        0: f"Often late in past shifts ({prior_late} of {prior_total})" if prior_total else "Limited attendance history",
-        1: f"Late in recent 7 days ({recent_late} of {recent_total})" if recent_total else "Recent late arrivals",
-        2: f"Early morning start ({schedule_rules.format_12h(start_str)})",
-        3: f"Afternoon time slot ({schedule_rules.format_12h(start_str)})",
-        4: f"Time of day ({schedule_rules.format_12h(start_str)})",
-        5: "Monday morning pattern",
-        6: f"{schedule_rules.WEEKDAYS[weekday]} schedule pattern",
-        7: f"Busy day ({blocks_that_day} scheduled blocks)",
+        "prior_late_rate": f"Often late in past shifts ({prior_late} of {prior_total})",
+        "is_early_morning": f"Early morning start ({start_12h})",
+        "is_afternoon": f"Afternoon time slot ({start_12h})",
+        "is_monday": "Monday pattern",
+        "is_fri_or_sat": f"{schedule_rules.WEEKDAYS[weekday]} schedule pattern",
+        "multi_block_day": f"Busy day ({blocks_that_day} scheduled blocks)",
+    }
+    # A factor is only given as a reason if it actually applies to this block.
+    applies = {
+        "prior_late_rate": prior_late > 0,
+        "is_early_morning": start_hour < 8.5,
+        "is_afternoon": start_hour >= 13.0,
+        "is_monday": weekday == 0,
+        "is_fri_or_sat": weekday in (4, 5),
+        "multi_block_day": blocks_that_day >= 2,
     }
 
-    valid_indices = []
+    valid_keys: List[str] = []
     for idx in np.argsort(contrib)[::-1]:
         if contrib[idx] <= 0.05:
             break
-        if idx == 0 and prior_late == 0:
-            continue
-        if idx == 1 and recent_late == 0:
-            continue
-        if idx == 2 and _parse_start_hour(start_str) >= 8.5:
-            continue
-        if idx == 3 and _parse_start_hour(start_str) < 13.0:
-            continue
-        if idx == 5 and weekday != 0:
-            continue
-        if idx == 6 and weekday not in (4, 5):
-            continue
-        if idx == 7 and blocks_that_day < 2:
-            continue
-        valid_indices.append(int(idx))
-        if len(valid_indices) == 2:
+        key = FEATURE_KEYS[int(idx)]
+        if applies[key] and key not in valid_keys:
+            valid_keys.append(key)
+        if len(valid_keys) == 2:
             break
 
-    if not valid_indices:
+    if not valid_keys:
         if prior_total and prior_late:
             return f"Past late arrivals ({prior_late} of {prior_total} shifts)"
         return "Time of day and overall group pattern"
-    return " · ".join(descriptions[i] for i in valid_indices)
+    return " · ".join(descriptions[k] for k in valid_keys)
 
 
 def _risk_band_lateness(prob_pct: float) -> str:

@@ -1189,8 +1189,10 @@ def _fmt(value, unit="", digits=1):
     return "—" if value is None else f"{value:.{digits}f}{unit}"
 
 
+# Same meanings as the Daily Time Record calendar and the portal: green on
+# time, amber/orange late or left early, purple forgot to time out, red absent.
 RESULT_COLOR_DOMAIN = ["On time", "Late", "Undertime", "Missing time-out", "Absent"]
-RESULT_COLOR_RANGE = ["#16a34a", "#d97706", "#9333ea", "#2563eb", "#dc2626"]
+RESULT_COLOR_RANGE = ["#16a34a", "#d97706", "#c2410c", "#9333ea", "#dc2626"]
 
 
 def _bar(df, x, y, x_title=None, y_title=None, x_type="N", color=None, stack_field=None,
@@ -1547,8 +1549,10 @@ def render_analytics_view():
                 st.metric("Past shifts reviewed", model_info["sample_size"], border=True,
                           help="Completed classes and work shifts used to learn attendance habits.")
             with m2:
-                st.metric("Forecast accuracy", _fmt(m["accuracy_pct"], "%", 0), border=True,
-                          help=f"How often the forecast matched actual on-time vs. late arrivals ({m['evaluation']}).")
+                st.metric("Forecast reliability", m["reliability"], border=True,
+                          help="How well the forecast tells shifts that turned out late apart from on-time ones "
+                               f"({m['evaluation']}). Good: it ranks risk well. Weak: no better than a guess, "
+                               "so treat the percentages as rough.")
             with m3:
                 st.metric("Likely late (next 7 days)", likely_late_count, border=True,
                           help="Upcoming classes or shifts with at least a 50% chance of starting late.")
@@ -1564,6 +1568,9 @@ def render_analytics_view():
         if not model_info["trained"]:
             st.caption(model_info["reason"])
         else:
+            if model_info["metrics"]["reliability"] == predictive.RELIABILITY_WEAK:
+                st.warning("The forecast is not reliable yet for this data (no better than a guess on recent "
+                           "shifts). Treat the percentages below as rough until more attendance is recorded.")
             if upcoming_df.empty:
                 st.caption("No upcoming scheduled classes or shifts in the next 7 days for the selected category.")
             else:

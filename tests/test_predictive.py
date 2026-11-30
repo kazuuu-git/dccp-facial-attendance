@@ -73,6 +73,7 @@ class TestLatenessPredictor(unittest.TestCase):
         self.assertEqual(model["sample_size"], 24)
         self.assertGreaterEqual(model["metrics"]["accuracy_pct"], 75.0)
         self.assertGreaterEqual(model["metrics"]["roc_auc"], 0.75)
+        self.assertEqual(model["metrics"]["reliability"], predictive.RELIABILITY_GOOD)
 
         drivers = model["drivers"]
         self.assertTrue((drivers["Influence %"] >= 0.0).all(), "influence bars are always non-negative")
@@ -101,6 +102,44 @@ class TestLatenessPredictor(unittest.TestCase):
         )
         self.assertEqual(by_emp.loc["EMP-OK", "Risk"], predictive.RISK_LOW)
         self.assertTrue(by_emp.loc["EMP-LATE", "Main reason"])
+
+
+class TestForecastHonesty(unittest.TestCase):
+    """Regression tests for the review findings on the first version."""
+
+    def test_reliability_bands(self):
+        self.assertEqual(predictive.reliability_label(0.88), predictive.RELIABILITY_GOOD)
+        self.assertEqual(predictive.reliability_label(0.70), predictive.RELIABILITY_FAIR)
+        self.assertEqual(predictive.reliability_label(0.51), predictive.RELIABILITY_WEAK)
+        self.assertEqual(predictive.reliability_label(None), predictive.RELIABILITY_WEAK)
+
+    def test_no_overlapping_factors(self):
+        labels = [label for _, label in predictive.FEATURE_SPEC]
+        self.assertNotIn("Recent streak", labels)
+        self.assertNotIn("Later start time", labels)
+        self.assertEqual(len(predictive.FEATURE_KEYS), len(set(predictive.FEATURE_KEYS)))
+        model = predictive.fit_lateness_model(_synthetic_compliance())
+        drivers = model["drivers"].set_index("Factor")
+        self.assertNotEqual(drivers.loc["Past late habit", "Effect"], predictive.EFFECT_REDUCES,
+                            "being late before never 'helps arrive on time'")
+
+    def test_reasons_never_repeat(self):
+        import numpy as np
+        contrib = np.array([0.0, 0.9, 0.0, 0.0, 0.0, 0.8])  # early morning + busy day
+        why = predictive._explain_block_prediction(
+            prob=0.6, contrib=contrib, prior_total=10, prior_late=0, recent_total=3, recent_late=0,
+            start_str="07:30", weekday=1, blocks_that_day=2)
+        parts = why.split(" · ")
+        self.assertEqual(len(parts), len(set(parts)))
+        self.assertIn("Early morning start (7:30 AM)", parts)
+        self.assertIn("Busy day (2 scheduled blocks)", parts)
+
+    def test_result_colours_match_the_calendar(self):
+        colours = dict(zip(ui_views.RESULT_COLOR_DOMAIN, ui_views.RESULT_COLOR_RANGE))
+        self.assertEqual(colours["Missing time-out"], "#9333ea", "purple = forgot to time out, as in the DTR calendar")
+        self.assertEqual(colours["Absent"], "#dc2626")
+        self.assertEqual(colours["On time"], "#16a34a")
+        self.assertNotEqual(colours["Undertime"], colours["Missing time-out"])
 
 
 class TestRetentionRiskAndTestDataIntegration(unittest.TestCase):
@@ -162,7 +201,8 @@ class TestRetentionRiskAndTestDataIntegration(unittest.TestCase):
              mock.patch.dict(os.environ, {"DCCP_DB_PATH": str(self.db_path)}):
             ui_views.render_analytics_view()
         metric_labels = [c.args[0] for c in st.metric.call_args_list]
-        self.assertIn("Forecast accuracy", metric_labels)
+        self.assertIn("Forecast reliability", metric_labels)
+        self.assertNotIn("Forecast accuracy", metric_labels, "accuracy is misleading when most shifts are on time")
         self.assertNotIn("ROC-AUC", metric_labels)
         self.assertNotIn("Brier score", metric_labels)
         chart_spec = st.altair_chart.call_args_list[-1].args[0].to_dict()
