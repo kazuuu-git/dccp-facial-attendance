@@ -5,15 +5,17 @@ Everything created here uses employee IDs starting with TEST- so it can be
 removed without touching real records:
 - 6 test employees (3 Faculty Member, 2 Non-Teaching Personnel, 1 IT Administrator)
   with random face embeddings that cannot match a real face;
-- own schedules for two faculty members (one is a split MLS timetable with a
-  Saturday class); the others follow their category template;
+- an own schedule for every employee, with real-looking subjects, rooms and
+  offices (not the SAMPLE category templates): a split MLS timetable with a
+  Saturday class, an IT timetable, a general-education load, and office hours
+  for the staff and the IT administrator;
 - about 30 days of attendance generated from those schedules. Every employee
   has on-time days, late arrivals, early departures, forgotten time-outs,
   part-day and whole-day absences (DAY_PATTERN), and TEST-F03 attends a
   Sunday make-up class (attended without a schedule);
 - blocked attempts, including a recent burst that raises a security alert;
 - example ticket requests;
-- upcoming leave (one approved, one pending);
+- upcoming leave on days those employees work (one approved, one pending);
 - employee portal accounts for every TEST- employee, all with the password
   TEST_PORTAL_PASSWORD below (already set, no first-login change needed).
 
@@ -59,6 +61,24 @@ IT_SCHEDULE = [
     ("Tue", "13:00", "16:00", "IT 101L (Lab 2)"),
     ("Thu", "13:00", "16:00", "IT 101L (Lab 2)"),
 ]
+# Two blocks every weekday (same times as the faculty template).
+GE_SCHEDULE = [
+    (day, "07:30", "08:50", "GE 101 Purposive Communication (R105)") for day in ("Mon", "Wed", "Fri")
+] + [
+    (day, "15:30", "17:00", "GE 104 Mathematics in the Modern World (R107)") for day in ("Mon", "Wed", "Fri")
+] + [
+    (day, "10:00", "11:30", "GE 102 Readings in Philippine History (R105)") for day in ("Tue", "Thu")
+] + [
+    (day, "13:00", "14:30", "GE 105 Science, Technology and Society (R110)") for day in ("Tue", "Thu")
+]
+WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri")
+
+
+def _office_hours(office: str) -> list:
+    """8-12 and 1-5, Monday to Friday."""
+    return [(day, start, end, f"{office} ({half})") for day in WEEKDAYS
+            for start, end, half in (("08:00", "12:00", "AM"), ("13:00", "17:00", "PM"))]
+
 
 # Outcome of each scheduled day, in a repeating pattern of 10 scheduled days,
 # so every result appears at least twice per employee in 30 days.
@@ -72,17 +92,17 @@ DAY_PATTERN = [ON_TIME, LATE, ON_TIME, LEFT_EARLY, ON_TIME, FORGOT_TIME_OUT, ON_
 # ordinary days, so their problem days stand out.
 HABITUAL_LATE = 0.30
 
-# employee_id, name, category, own schedule (None = category template),
+# employee_id, name, category, own schedule,
 # behaviour: chance of late arrival (used for habitual late-comers), plus
 # chances of absence, early departure and forgotten time-out (kept for
 # reference; those days now come from DAY_PATTERN).
 TEST_EMPLOYEES = [
     ("TEST-F01", "Test Faculty One (MLS)", FACULTY, MLS_SCHEDULE, (0.10, 0.05, 0.05, 0.05)),
     ("TEST-F02", "Test Faculty Two (IT)", FACULTY, IT_SCHEDULE, (0.30, 0.08, 0.10, 0.10)),
-    ("TEST-F03", "Test Faculty Three", FACULTY, None, (0.05, 0.03, 0.03, 0.03)),
-    ("TEST-N01", "Test Staff One", NON_TEACHING, None, (0.15, 0.05, 0.05, 0.05)),
-    ("TEST-N02", "Test Staff Two", NON_TEACHING, None, (0.35, 0.10, 0.15, 0.10)),
-    ("TEST-I01", "Test IT Admin One", IT_ADMIN, None, (0.08, 0.03, 0.05, 0.03)),
+    ("TEST-F03", "Test Faculty Three", FACULTY, GE_SCHEDULE, (0.05, 0.03, 0.03, 0.03)),
+    ("TEST-N01", "Test Staff One", NON_TEACHING, _office_hours("Registrar's Office"), (0.15, 0.05, 0.05, 0.05)),
+    ("TEST-N02", "Test Staff Two", NON_TEACHING, _office_hours("Accounting Office"), (0.35, 0.10, 0.15, 0.10)),
+    ("TEST-I01", "Test IT Admin One", IT_ADMIN, _office_hours("IT Office"), (0.08, 0.03, 0.05, 0.03)),
 ]
 
 
@@ -154,7 +174,7 @@ def load_test_data(
                  f"0917 555 01{i:02d}", _utc(enrolled_at), enrolled_at.strftime("%Y-%m-%d %H:%M:%S")),
             )
 
-        # 2. Own schedules for the faculty members that have one.
+        # 2. Own schedules.
         for emp_id, _, _, schedule, _ in TEST_EMPLOYEES:
             for block in schedule_rules.normalize_blocks(
                     [{"day": d, "start": s, "end": e, "label": l} for d, s, e, l in schedule or []]):
@@ -241,22 +261,33 @@ def load_test_data(
     counts["tickets"] = len(db.create_example_tickets(
         actor=actor, employee_ids=[e[0] for e in TEST_EMPLOYEES]))
     counts["portal_accounts"] = _create_portal_accounts(db, actor, now)
-    counts["leave"] = _create_leave(db, actor, now.date())
+    counts["leave"] = _create_leave(db, actor, now.date(), rows)
     return counts
 
 
-def _create_leave(db: AttendanceDatabase, actor: str, today: date) -> int:
+def _work_days(rows: List[dict], employee_id: str, earliest: date, count: int) -> tuple:
+    """(first, last) of the first `count` days in a row, on or after `earliest`, that all have work."""
+    category = next(e[2] for e in TEST_EMPLOYEES if e[0] == employee_id)
+    first = earliest
+    while not all(_blocks(rows, employee_id, category, first + timedelta(days=i)) for i in range(count)):
+        first += timedelta(days=1)
+    return first, first + timedelta(days=count - 1)
+
+
+def _create_leave(db: AttendanceDatabase, actor: str, today: date, rows: List[dict]) -> int:
     """
     Upcoming leave only, so the generated attendance history (DAY_PATTERN) is
-    unchanged: approved leave for TEST-N01 and a pending request from TEST-F01
-    for HR to decide.
+    unchanged, and only on days the employee works: approved leave for
+    TEST-N01 and a pending request from TEST-F01 for HR to decide.
     """
     from src.database.days_off import DaysOff
 
     days_off = DaysOff(db)
-    days_off.request_leave("TEST-N01", today + timedelta(days=3), today + timedelta(days=4), "Vacation leave",
+    start, end = _work_days(rows, "TEST-N01", today + timedelta(days=3), 2)
+    days_off.request_leave("TEST-N01", start, end, "Vacation leave",
                            reason="TEST: Family trip.", submitted_by=actor, approved_by=actor, today=today)
-    days_off.request_leave("TEST-F01", today + timedelta(days=8), today + timedelta(days=8), "Sick leave",
+    start, end = _work_days(rows, "TEST-F01", today + timedelta(days=8), 1)
+    days_off.request_leave("TEST-F01", start, end, "Sick leave",
                            reason="TEST: Medical check-up.", submitted_by="Employee TEST-F01 (portal)", today=today)
     return 2
 

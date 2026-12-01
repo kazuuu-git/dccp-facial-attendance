@@ -4,6 +4,7 @@
 
 {% set first_name = employee.full_name.split(" ")[0] if employee and employee.full_name else "" %}
 {% set next = (blocks | selectattr("status", "equalto", "upcoming") | list | first) %}
+{% set current = (blocks | selectattr("status", "in", ["active", "waiting"]) | list | first) %}
 <div class="cols">
 <div class="col-main">
 <section class="hero">
@@ -11,6 +12,14 @@
   <h1>{{ greeting }}, {{ first_name }}</h1>
   {% if off %}
     <div class="hero-next"><div class="what">{{ "Holiday: " ~ off[1] if off[0] == "Holiday" else "You are on leave today (" ~ off[1] ~ ")" }}. No classes or work expected.</div></div>
+  {% elif current %}
+    <div class="hero-next">
+      <div>
+        <div class="label">Now</div>
+        <div class="when">until {{ current.when.split(" – ")[1] }}</div>
+      </div>
+      <div class="what">{{ current.label }}</div>
+    </div>
   {% elif next %}
     <div class="hero-next">
       <div>

@@ -88,7 +88,8 @@ class TestPages(PortalPagesCase):
         self.assertIn("MLS 31", page)
         self.assertNotIn("IT 101", page, "TEST-F02's classes are not shown to TEST-F01")
         _, _, page = self.sign_in("TEST-N01").get("/schedule")
-        self.assertIn("Non-Teaching Personnel schedule", page)
+        self.assertIn("Office (AM)", page)
+        self.assertNotIn("SAMPLE", page)
 
     def test_profile_and_change_request_becomes_ticket(self):
         browser = self.sign_in("TEST-I01")
@@ -141,6 +142,25 @@ class TestPages(PortalPagesCase):
         _, _, page = self.sign_in("TEST-F01").get("/profile")
         self.assertNotIn("TEST-F02", page)
         self.assertNotIn("test-f02@example.com", page)
+
+    def test_block_in_progress_is_shown_as_now(self):
+        from datetime import timedelta
+        from unittest import mock
+        from src.portal import data as portal_data
+        day = datetime.now().date() - timedelta(days=1)
+        while day.weekday() >= 5:  # TEST-N01 works 8-12 and 1-5 on weekdays
+            day -= timedelta(days=1)
+        mid_morning = datetime.combine(day, datetime.min.time()).replace(hour=10)
+        real = portal_data.EmployeeData
+        with mock.patch("src.portal.app.EmployeeData", lambda db, emp: real(db, emp, now=mid_morning)):
+            browser = self.sign_in("TEST-N01")
+            _, _, page = browser.get("/home")
+            self.assertIn("Now", page)
+            self.assertIn("until 12:00 PM", page)
+            self.assertNotIn("No more classes or work blocks today.", page)
+            _, _, page = browser.get(f"/attendance?m={day:%Y-%m}&day={day.isoformat()}")
+            self.assertIn("Office (PM)", page, "blocks still to come today are listed too")
+            self.assertIn("Upcoming", page)
 
 
 if __name__ == "__main__":

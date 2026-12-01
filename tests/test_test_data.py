@@ -51,14 +51,20 @@ class TestLoadAndClear(TestDataCase):
     def test_load_creates_employees_schedules_logs_and_tickets(self):
         result = self.load()
         self.assertEqual(result["employees"], 6)
-        self.assertEqual(result["schedules"], 2)
+        self.assertEqual(result["schedules"], 6)
         self.assertGreater(result["log_rows"], 200)
         self.assertEqual(result["tickets"], 4)
         self.assertTrue(test_data.has_test_data(self.db))
         source, blocks = self.db.effective_schedule("TEST-F01", date(2026, 11, 28))  # Saturday
         self.assertEqual(source, "custom")
         self.assertEqual([b["label"] for b in blocks], ["MLS 315 (R206)"])
-        self.assertEqual(self.db.effective_schedule("TEST-N01", NOW.date())[0], "template")
+        for emp_id, *_ in test_data.TEST_EMPLOYEES:
+            source, blocks = self.db.effective_schedule(emp_id, date(2026, 11, 30))  # Monday
+            with self.subTest(emp_id):
+                self.assertEqual(source, "custom", "no SAMPLE template placeholders")
+                self.assertFalse(any(b["label"].startswith("SAMPLE") for b in blocks))
+        self.assertEqual([b["label"] for b in self.db.effective_schedule("TEST-N01", date(2026, 11, 30))[1]],
+                         ["Registrar's Office (AM)", "Registrar's Office (PM)"])
         self.assertEqual(self.count("SELECT COUNT(*) FROM logs WHERE date > ? AND employee_id GLOB 'TEST-*'",
                                     NOW.date().isoformat()), 0,
                          "no scans in the future")
@@ -125,6 +131,19 @@ class TestLoadAndClear(TestDataCase):
             conn.close()
         sims = [float(a @ b) for i, a in enumerate(embs) for b in embs[i + 1:]]
         self.assertLess(max(abs(s) for s in sims), 0.5, "below the recognition threshold")
+
+    def test_leave_falls_on_working_days(self):
+        from src.database.days_off import DaysOff
+        for offset in range(7):  # loading on any day of the week
+            now = NOW + timedelta(days=offset)
+            test_data.load_test_data(self.db, now=now)
+            for leave in DaysOff(self.db).list_leave():
+                day = date.fromisoformat(leave["start_date"])
+                with self.subTest(now=now.date(), employee=leave["employee_id"]):
+                    while day <= date.fromisoformat(leave["end_date"]):
+                        self.assertTrue(self.db.effective_schedule(leave["employee_id"], day)[1],
+                                        f"{day} is a working day")
+                        day += timedelta(days=1)
 
     def test_clear_removes_only_test_data(self):
         self.load()

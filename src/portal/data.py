@@ -162,13 +162,16 @@ class EmployeeData:
                                           days_off=self.days_off(first, last))
 
     def day_detail(self, day: date) -> dict:
-        comp = self.compliance(day, day)
-        rows = comp.to_dict("records") if not comp.empty else []
+        if day == self.today:  # includes the block in progress and the ones still to come
+            blocks = [{k: b[k] for k in ("label", "when", "status", "note")} for b in self.today_blocks()]
+        else:
+            comp = self.compliance(day, day)
+            blocks = [{"label": r["block"] or "Scheduled block", "when": span12(*r["scheduled"].split("-")),
+                       "status": _status_from_result(r["result"]), "note": _result_note(r)}
+                      for r in (comp.to_dict("records") if not comp.empty else [])]
         return {
             "off": self.day_off(day),
-            "blocks": [{"label": r["block"] or "Scheduled block",
-                        "when": span12(*r["scheduled"].split("-")),
-                        "status": _status_from_result(r["result"]), "note": _result_note(r)} for r in rows],
+            "blocks": blocks,
             "scans": [{"in": t12(s["in_dt"]), "out": t12(s["out_dt"]) if pd.notna(s["out_dt"]) else None}
                       for _, s in self.sessions_on(day).iterrows()],
         }
