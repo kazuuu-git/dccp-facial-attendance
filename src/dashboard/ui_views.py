@@ -360,6 +360,8 @@ def render_enrollment_view():
     with col_cam:
         _section("2. Face Capture", first=True)
         image_data = st.camera_input("Position face within the frame", label_visibility="collapsed")
+        st.caption("Wrong camera? Click the camera icon in the browser's address bar, choose another one, "
+                   "then reload the page.")
 
     # Handle Submission (Outside the columns to use full width for alerts)
     if submit_btn:

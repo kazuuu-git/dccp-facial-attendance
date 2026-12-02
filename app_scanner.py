@@ -14,8 +14,9 @@ Tuning (environment variables):
   DCCP_SPOOF_COOLDOWN     cooldown between repeated spoof log alerts (default 4s)
   DCCP_MAX_READ_FAILURES  consecutive failed camera reads before the scanner stops
                           with exit code 2 (positive integer, default 30)
-  DCCP_CAMERA_INDEX       webcam device index to open (non-negative integer, default 0;
-                          overridden by --camera)
+  DCCP_CAMERA_INDEX       webcam device index to open (non-negative integer; overridden
+                          by --camera). Unset: the camera chosen with cameras.bat
+                          (data/scanner_camera.txt), else 0.
 """
 
 import os
@@ -221,7 +222,8 @@ def run_attendance_scanner(
     """
     # Validate configuration before loading models or touching the camera.
     if camera_index is None:
-        camera_index = parse_camera_index(os.getenv("DCCP_CAMERA_INDEX"))
+        from src.cameras import read_choice
+        camera_index = parse_camera_index(os.getenv("DCCP_CAMERA_INDEX") or read_choice())
     elif isinstance(camera_index, bool) or not isinstance(camera_index, int) or camera_index < 0:
         raise ScannerConfigError(f"camera_index must be a non-negative integer, got {camera_index!r}.")
 
@@ -275,7 +277,8 @@ def run_attendance_scanner(
     cap = cv2.VideoCapture(camera_index)
     try:
         if not cap.isOpened():
-            raise RuntimeError(f"Could not open webcam at index {camera_index}.")
+            raise RuntimeError(f"Could not open webcam at index {camera_index}. It may be unplugged or in "
+                               "use by another app; run cameras.bat to see which cameras work.")
         backend = _camera_backend_name(cap)
         print(f"[INFO] Camera opened: index {camera_index}, backend {backend}.")
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
