@@ -113,6 +113,10 @@ def main():
     #    people management next, records and oversight last.
     menu_groups = {
         "Monitoring": {
+            "Overview": {
+                "func": ui_views.render_overview_view,
+                "icon": ":material/dashboard:"
+            },
             "Live Attendance Logs": {
                 "func": ui_views.render_logs_view,
                 "icon": ":material/monitoring:"
@@ -162,7 +166,7 @@ def main():
     menu_options = {name: config for group in menu_groups.values() for name, config in group.items()}
 
     if st.session_state.get("current_view") not in menu_options:
-        st.session_state.current_view = "Live Attendance Logs"
+        st.session_state.current_view = "Overview"
 
     # Pending tickets and open security alerts are counted next to their pages.
     db = AttendanceDatabase()
@@ -176,7 +180,7 @@ def main():
     pending_leave = len(DaysOff(db).list_leave(status="PENDING"))
     badges = {"Tickets": f" ({pending_tickets})" if pending_tickets else "",
               "Leave & Holidays": f" ({pending_leave})" if pending_leave else "",
-              "Live Attendance Logs": f" (⚠ {open_alerts})" if open_alerts else ""}
+              "Overview": f" (⚠ {open_alerts})" if open_alerts else ""}
 
     # 2. Apply the 'icon' parameter directly to the buttons
     for group_name, group in menu_groups.items():

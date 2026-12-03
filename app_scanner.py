@@ -22,6 +22,7 @@ Tuning (environment variables):
 import os
 import sys
 import time
+from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
 import cv2
@@ -122,7 +123,7 @@ except Exception as e:
     ) from e
 
 # Diagnostics mode reads enrolled identities through a read-only connection only.
-from src.database import backup, readonly_roster, snapshots
+from src.database import backup, readonly_roster, scanner_status, snapshots
 from src.database.readonly_roster import ReadOnlyEmployeeRoster
 
 GREEN = (0, 200, 0)
@@ -280,6 +281,7 @@ def run_attendance_scanner(
 
     # Open the camera ONCE. Everything after this point runs inside try/finally so
     # the camera is released and windows are closed on any exit, including Ctrl+C.
+    status_name = scanner_status.scanner_name(camera_index)
     cap = cv2.VideoCapture(camera_index)
     try:
         if not cap.isOpened():
@@ -314,6 +316,8 @@ def run_attendance_scanner(
 
         last_db_mtime = _get_db_mtime()
         last_db_check = 0.0
+        started_at = datetime.now()
+        last_check_in = 0.0  # tells the dashboard's Overview that the scanner is running
 
         while True:
             ret, frame = cap.read()
@@ -360,6 +364,13 @@ def run_attendance_scanner(
             frame_shape = frame.shape if frame.ndim == 3 else frame_shape
             display_frame = frame.copy()
             now_ts = time.time()
+
+            if not diagnostics and now_ts - last_check_in >= scanner_status.CHECK_IN_SECONDS:
+                last_check_in = now_ts
+                try:
+                    scanner_status.check_in(db, status_name, started_at)
+                except Exception as err:  # never stop scanning over this
+                    print(f"[WARN] Scanner check-in failed: {err}")
 
             # Dynamic database sync: detect if faces were reset or added from Dashboard
             if now_ts - last_db_check >= 1.0:
@@ -500,6 +511,11 @@ def run_attendance_scanner(
                 break
     finally:
         # Each cleanup step runs even if an earlier one fails.
+        if not diagnostics:
+            try:
+                scanner_status.mark_stopped(db, status_name)
+            except Exception as err:
+                print(f"[WARN] Could not record that the scanner stopped: {err}")
         try:
             cap.release()
         except Exception as err:

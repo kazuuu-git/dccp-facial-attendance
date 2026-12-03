@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from src.dashboard import analytics, export_utils, exports, predictive
+from src.dashboard import analytics, export_utils, exports, overview, predictive
 from src.dashboard.dtr_calendar import month_calendar_html
 from src.dashboard.schedule_calendar import week_calendar_html
 from src.database.db_manager import (
@@ -19,7 +19,7 @@ from src.database.db_manager import (
     TICKET_REJECTED,
     AttendanceDatabase,
 )
-from src.database import portal_accounts, schedule_rules, snapshots
+from src.database import portal_accounts, scanner_status, schedule_rules, snapshots
 from src.database.days_off import LEAVE_TYPES, DaysOff, ph_regular_holidays
 from src.liveness.anti_spoof import PassiveLivenessEngine
 from src.recognition.matcher import FaceRecognitionEngine
@@ -421,6 +421,127 @@ def watch_requests():
     for key, message in current.items():
         if key not in seen:
             st.toast(message, icon=":material/notifications_active:", duration="long")
+
+
+# ---------------------------------------------------------------- overview
+
+OVERVIEW_REFRESH_SECONDS = 10
+
+
+def _ago(seconds):
+    if seconds < 90:
+        return f"{seconds} s ago"
+    if seconds < 5400:
+        return f"{seconds // 60} min ago"
+    return f"{seconds // 3600} h ago"
+
+
+def _render_scanner_status(db, someone_expected_now):
+    """One line per scanner: running, stopped or not responding (src/database/scanner_status.py)."""
+    scanners = scanner_status.list_scanners(db)
+    if not scanners:
+        st.info("Scanner status: no scanner has checked in yet. Start attendance.bat; it checks in every "
+                f"{scanner_status.CHECK_IN_SECONDS} s while it runs.", icon=":material/videocam_off:")
+        return
+    for sc in scanners:
+        text = f"**{md_escape(sc['name'])}**"
+        if sc["state"] == scanner_status.ONLINE:
+            st.success(f"Scanner running · {text} · last check-in {_ago(sc['seconds_ago'])}",
+                       icon=":material/videocam:")
+        elif sc["state"] == scanner_status.STOPPED:
+            msg = f"Scanner stopped · {text} · closed {_ago(sc['seconds_ago'])}"
+            (st.error if someone_expected_now else st.warning)(
+                msg + (" · classes or work are in progress, so scans are being missed" if someone_expected_now
+                       else ""), icon=":material/videocam_off:")
+        else:
+            st.error(f"Scanner not responding · {text} · last check-in {_ago(sc['seconds_ago'])}. It may have "
+                     "crashed or the PC may be off" + (" while classes or work are in progress" if
+                                                      someone_expected_now else "") + ".",
+                     icon=":material/error:")
+
+
+def _render_pending_requests(db):
+    pending = pending_requests(db)
+    tickets = sum(k.startswith("ticket-") for k in pending)
+    leave = len(pending) - tickets
+    _section("Waiting for HR")
+    if not pending:
+        st.caption("No tickets or leave requests waiting.")
+        return
+    col_t, col_l = st.columns(2)
+    for col, count, label, view in ((col_t, tickets, "ticket(s)", "Tickets"),
+                                    (col_l, leave, "leave request(s)", "Leave & Holidays")):
+        with col:
+            if st.button(f"{count} {label}", key=f"overview_go_{view}", use_container_width=True,
+                         disabled=count == 0, icon=":material/arrow_forward:"):
+                st.session_state.current_view = view
+                st.rerun()
+
+
+def _render_overview():
+    db = AttendanceDatabase()
+    now = datetime.now()
+    logs = export_utils.fetch_attendance_logs()
+    employees = export_utils.fetch_enrolled_employees()
+    sessions = analytics.sessions_from_logs(logs)
+    days_off = DaysOff(db).days_off_map(now.date(), now.date())
+    status = overview.today_status(sessions, employees, db.list_schedule_rows(), now, days_off)
+    missing = status["missing"]
+    not_in = missing[missing["Status"] == overview.NOT_IN_YET] if not missing.empty else missing
+    alerts = [a for a in db.find_security_alerts() if not a["acknowledged"]]
+    blocked_today = 0
+    if not logs.empty:
+        blocked_today = int((logs["spoof_status"].astype(str).str.startswith("Failed")
+                             & (logs["date"] == now.date().isoformat())).sum())
+
+    _render_scanner_status(db, someone_expected_now=not not_in.empty or bool(status["present"]))
+    if status["holiday"]:
+        st.info(f"Today is a holiday ({md_escape(status['holiday'])}): nobody is expected.",
+                icon=":material/celebration:")
+
+    metrics = [
+        ("Expected today", len(status["expected"]), "People with a class or work block today (not on leave)."),
+        ("Present now", len(status["present"]), "Timed in and not timed out yet."),
+        ("Not in yet", len(not_in), "Blocks in progress with no time-in yet."),
+        ("Late today", len(status["late"]), "Arrived after the grace period for at least one block today."),
+        ("Blocked today", blocked_today, "Blocked attempts at the scanner today."),
+        ("Open alerts", len(alerts), "Repeated blocked attempts that have not been acknowledged."),
+    ]
+    for col, (label, value, help_text) in zip(st.columns(len(metrics)), metrics):
+        with col:
+            st.metric(label, value, help=help_text, border=True)
+    if status["off"]:
+        st.caption(f"On leave today: {len(status['off'])}.")
+
+    _render_security_alerts()
+
+    col_main, col_side = st.columns([3, 2], gap="medium")
+    with col_main:
+        _section("Not timed in", first=True)
+        if missing.empty:
+            st.success("Everyone expected so far has timed in.", icon=":material/check_circle:")
+        else:
+            st.dataframe(missing, hide_index=True, use_container_width=True, height=min(38 + 35 * len(missing), 360))
+            st.caption(f"{overview.NOT_IN_YET}: the block has started. {overview.MISSED}: the block ended with no "
+                       "time-in (shown as Absent in the Daily Time Record).")
+        _render_pending_requests(db)
+    with col_side:
+        _section("Latest activity", first=True)
+        events = overview.recent_events(logs, 15)
+        if events.empty:
+            st.caption("No scans yet.")
+        else:
+            st.dataframe(events, hide_index=True, use_container_width=True, height=38 + 35 * len(events))
+
+    _render_live_charts(logs)
+    st.caption(f"Refreshes every {OVERVIEW_REFRESH_SECONDS} s · last updated {now:%I:%M:%S %p}")
+
+
+def render_overview_view():
+    inject_custom_css()
+    _header("Overview", "Today at a glance: who is in, who is missing, alerts and the latest scans.",
+            group="Monitoring")
+    st.fragment(_render_overview, run_every=OVERVIEW_REFRESH_SECONDS)()
 
 
 def render_logs_view():

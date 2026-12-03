@@ -402,6 +402,19 @@ class AttendanceDatabase:
             )
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_exports_sha ON exports(sha256);")
 
+            # Attendance scanner check-ins (src/database/scanner_status.py).
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS scanner_status (
+                    name TEXT PRIMARY KEY,
+                    started_at TEXT NOT NULL,
+                    last_seen TEXT NOT NULL,
+                    stopped_at TEXT,
+                    pid INTEGER
+                );
+                """
+            )
+
     # ---------------------------------------------------------- notifications
 
     @staticmethod
