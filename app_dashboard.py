@@ -170,6 +170,7 @@ def main():
         backup.auto_backup_if_due(db)
     except Exception as e:  # never block the dashboard over a backup problem
         st.sidebar.warning(f"Daily backup failed: {e}")
+    st.fragment(ui_views.watch_requests, run_every=ui_views.REQUEST_CHECK_SECONDS)()
     pending_tickets = len(db.list_tickets(status="PENDING"))
     open_alerts = sum(not a["acknowledged"] for a in db.find_security_alerts())
     pending_leave = len(DaysOff(db).list_leave(status="PENDING"))

@@ -259,6 +259,11 @@ body.no-nav .page { min-height: 100vh; display: flex; flex-direction: column; ju
 .tabs svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .tabs a.active { color: var(--ink); }
 .tabs a.active .ico { background: var(--accent-soft); color: var(--accent); }
+.tabs .ico { position: relative; }
+.tabs .badge { position: absolute; top: 3px; right: 14px; width: 9px; height: 9px; border-radius: 50%;
+  background: var(--absent); border: 2px solid var(--card); }
+.notes small.muted { display: block; color: var(--muted); font-size: .78rem; margin-top: 2px; }
+.section-title form { margin: 0; }
 .nav-brand, .nav-user { display: none; }
 
 /* ---------------------------------------------------------------- tablet */
@@ -282,6 +287,7 @@ body.no-nav .page { min-height: 100vh; display: flex; flex-direction: column; ju
     font-size: .93rem; color: var(--muted); }
   .tabs a:hover { background: var(--soft); text-decoration: none; color: var(--ink); }
   .tabs .ico { width: auto; height: auto; background: none !important; }
+  .tabs .badge { top: -3px; right: -5px; }
   .tabs { background: var(--side); }
   .tabs a:hover { background: rgba(128,128,128,.12); }
   .tabs a.active { background: var(--brand); color: var(--brand-ink); }

@@ -35,6 +35,20 @@
   {% endif %}
 </section>
 
+{% if notices %}
+<section class="section" id="updates">
+  <div class="section-title"><h2>Updates</h2>
+    <form method="post" action="/notifications/read"><input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="link" type="submit">Mark as read</button></form></div>
+  <div class="card">
+    <ul class="notes">
+      {% for n in notices %}<li class="{{ n.kind }}"><span class="dot"></span><span>{{ n.text }}
+        <small class="muted">{{ n.created_at[:16] }}</small></span></li>{% endfor %}
+    </ul>
+  </div>
+</section>
+{% endif %}
+
 <section class="section">
   <div class="section-title"><h2>Today</h2><a href="/schedule">Full schedule</a></div>
   <div class="card">

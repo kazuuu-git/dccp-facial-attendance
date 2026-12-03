@@ -123,6 +123,7 @@ def clear_test_data(db: AttendanceDatabase, actor: str = SYSTEM_ACTOR) -> Dict[s
             ("logs_removed", "DELETE FROM logs WHERE employee_id GLOB ?;"),
             ("tickets_removed", "DELETE FROM tickets WHERE employee_id GLOB ?;"),
             ("leave_removed", "DELETE FROM leave_requests WHERE employee_id GLOB ?;"),
+            ("notifications_removed", "DELETE FROM notifications WHERE employee_id GLOB ?;"),
             ("portal_accounts_removed", "DELETE FROM portal_accounts WHERE employee_id GLOB ?;"),
             ("portal_sessions_removed", "DELETE FROM portal_sessions WHERE employee_id GLOB ?;"),
             ("schedule_blocks_removed",

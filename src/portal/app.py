@@ -114,6 +114,9 @@ def _page(request: Request, name: str, **context) -> Response:
     context.setdefault("csrf", _csrf(token) if token else "")
     theme = request.cookies.get(THEME_COOKIE, "system")
     context.setdefault("theme", theme if theme in THEMES else "system")
+    employee = context.get("employee")
+    if employee and "unread" not in context:  # the dot on the Home tab
+        context["unread"] = len(request.app.state.db.list_notifications(employee["employee_id"]))
     return templates.TemplateResponse(request, name, context)
 
 
@@ -208,6 +211,7 @@ async def home(request: Request):
                  greeting=_greeting(data.now), blocks=data.today_blocks(), counts=data.month_counts(),
                  off=data.day_off(data.today),
                  reminders=data.reminders(), month_name=MONTHS[data.today.month - 1],
+                 notices=data.notifications(),
                  welcome=request.query_params.get("welcome") == "1")
 
 
@@ -285,6 +289,18 @@ async def schedule(request: Request):
                  source=data.schedule_source(), leave=data.leave(), holidays=data.upcoming_holidays(),
                  leave_types=LEAVE_TYPES, form=form_values, message=message, error=error,
                  min_date=(data.today - timedelta(days=30)).isoformat())
+
+
+async def read_notifications(request: Request):
+    """Marks the employee's notifications as read (the Updates card on Home)."""
+    emp_id, redirect = _require(request)
+    if redirect:
+        return redirect
+    form = await request.form()
+    if not _csrf_ok(request, form):
+        return PlainTextResponse("Your session expired. Please reload the page.", status_code=403)
+    request.app.state.db.mark_notifications_read(emp_id)
+    return RedirectResponse("/home", status_code=303)
 
 
 async def cancel_leave(request: Request):
@@ -398,6 +414,7 @@ def create_app(db_path: Optional[str] = None) -> Starlette:
             Route("/attendance/dtr.csv", dtr_csv),
             Route("/schedule", schedule, methods=["GET", "POST"]),
             Route("/leave/cancel", cancel_leave, methods=["POST"]),
+            Route("/notifications/read", read_notifications, methods=["POST"]),
             Route("/profile", profile, methods=["GET", "POST"]),
             Route("/appearance", appearance, methods=["POST"]),
             Route("/manifest.webmanifest", manifest),

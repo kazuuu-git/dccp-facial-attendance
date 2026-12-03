@@ -156,13 +156,19 @@ class TestHelpers(unittest.TestCase):
         self.assertEqual(list(f(self.df, ui_views.STATUS_BLOCKED)["employee_id"]), ["B", "UNKNOWN"])
 
 
+def csv_download(st):
+    """The CSV download button's arguments, with `text`: the file it gives (made on click)."""
+    kwargs = next(c.kwargs for c in st.download_button.call_args_list if c.kwargs["file_name"].endswith(".csv"))
+    data = kwargs["data"]
+    return dict(kwargs, text=(data() if callable(data) else data).decode("utf-8"))
+
+
 class TestExportView(DashboardTestCase):
     def test_empty_db_disables_export_and_has_no_sample(self):
         st = self.render(ui_views.render_export_view)
 
-        download = st.download_button.call_args.kwargs
-        self.assertTrue(download["disabled"])
-        self.assertEqual(download["data"], b"")
+        for call in st.download_button.call_args_list:
+            self.assertTrue(call.kwargs["disabled"])
         st.dataframe.assert_not_called()
         st.info.assert_called_with("No attendance records to export yet.")
 
@@ -194,14 +200,14 @@ class TestExportView(DashboardTestCase):
 
         start, end = st.date_input.call_args.kwargs["value"]
         self.assertEqual(start.isoformat(), "2026-01-05")
-        csv_text = st.download_button.call_args.kwargs["data"].decode("utf-8")
+        csv_text = csv_download(st)["text"]
         self.assertIn("SYN-OLD", csv_text, "older dates are exported by default")
         self.assertEqual(len(csv_text.strip().splitlines()), 1 + 5)
 
     def test_payroll_only_excludes_blocked_rows(self):
         self.populate()
         st = self.render(ui_views.render_export_view, checkbox_value=True)
-        csv_text = st.download_button.call_args.kwargs["data"].decode("utf-8")
+        csv_text = csv_download(st)["text"]
         self.assertNotIn("UNKNOWN", csv_text)
         self.assertNotIn("Failed", csv_text)
         self.assertEqual(len(csv_text.strip().splitlines()), 1 + 2)
@@ -210,9 +216,9 @@ class TestExportView(DashboardTestCase):
         self.populate()
         st = self.render(ui_views.render_export_view)
 
-        download = st.download_button.call_args.kwargs
+        download = csv_download(st)
         self.assertFalse(download["disabled"])
-        csv_text = download["data"].decode("utf-8")
+        csv_text = download["text"]
         self.assertIn("SYN-A", csv_text)
         self.assertIn("UNKNOWN", csv_text)
         self.assertNotIn("SAMPLE-", csv_text)

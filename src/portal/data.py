@@ -135,6 +135,10 @@ class EmployeeData:
             "no_out": counts.get(analytics.DAY_NO_TIME_OUT, 0),
         }
 
+    def notifications(self) -> List[dict]:
+        """Unread messages about HR's decisions on this employee's requests, newest first."""
+        return self.db.list_notifications(self.employee_id)
+
     def reminders(self) -> List[dict]:
         """Things that need the employee's attention (last 7 days), newest first."""
         items = []

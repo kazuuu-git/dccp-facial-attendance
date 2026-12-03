@@ -32,6 +32,16 @@ KIND_LEAVE = "On leave"
 _TS = "%Y-%m-%d %H:%M:%S"
 
 
+def _span(start: date, end: date) -> str:
+    """'Dec 7', 'Dec 7-8' or 'Dec 30 - Jan 2' (with en dashes)."""
+    first = f"{start:%b} {start.day}"
+    if end == start:
+        return first
+    if (end.year, end.month) == (start.year, start.month):
+        return f"{first}–{end.day}"
+    return f"{first} – {end:%b} {end.day}"
+
+
 def _as_date(value) -> date:
     if isinstance(value, datetime):
         return value.date()
@@ -144,6 +154,9 @@ class DaysOff:
                                  "LEAVE_RECORDED" if approved_by else "LEAVE_REQUESTED", f"leave #{leave_id}", {
                                      "employee_id": employee_id, "start": start.isoformat(),
                                      "end": end.isoformat(), "type": leave_type})
+            if approved_by:
+                self.db._notify(cursor, employee_id, "ok",
+                                f"HR recorded your {leave_type.lower()} for {_span(start, end)}.")
         return leave_id
 
     def _decide(self, leave_id: int, status: str, actor: str, note: str, allowed_from: Tuple[str, ...],
@@ -162,6 +175,14 @@ class DaysOff:
             self.db._write_audit(cursor, actor, f"LEAVE_{status}", f"leave #{leave_id}", {
                 "employee_id": row["employee_id"], "start": row["start_date"], "end": row["end_date"],
                 "was": row["status"], "note": " ".join((note or "").split())})
+            if employee_id is None:  # decided by HR (an employee withdrawing their own request is not told)
+                verb = {APPROVED: "approved", REJECTED: "declined", CANCELLED: "cancelled"}[status]
+                clean = " ".join((note or "").split())
+                self.db._notify(
+                    cursor, row["employee_id"], "ok" if status == APPROVED else "warn",
+                    f"HR {verb} your {row['leave_type'].lower()} for "
+                    f"{_span(_as_date(row['start_date']), _as_date(row['end_date']))}."
+                    + (f" Note from HR: {clean}" if clean else ""))
 
     def approve_leave(self, leave_id: int, actor: str = SYSTEM_ACTOR, note: str = "") -> None:
         self._decide(leave_id, APPROVED, actor, note, (PENDING,))

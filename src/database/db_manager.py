@@ -70,6 +70,12 @@ def _now_str() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _ticket_notice(ticket_id: int, decision: str, note: str) -> str:
+    note = " ".join((note or "").split())
+    return f"HR {decision} your request to change your details (ticket #{ticket_id})." + (
+        f" Note from HR: {note}" if note else "")
+
+
 def validate_employee_changes(changes: Dict[str, object]) -> Dict[str, Optional[str]]:
     """
     Validates and normalises a dict of profile changes.
@@ -350,6 +356,81 @@ class AttendanceDatabase:
                 """
             )
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_leave_emp ON leave_requests(employee_id, status);")
+
+            # Messages for an employee about HR decisions, shown in the portal until read.
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS notifications (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    employee_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    read_at TEXT
+                );
+                """
+            )
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_notifications_emp ON notifications(employee_id, read_at);")
+
+            # Scanner pictures taken during repeated blocked attempts (src/database/snapshots.py).
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    employee_id TEXT NOT NULL,
+                    taken_at TEXT NOT NULL,
+                    file_name TEXT NOT NULL,
+                    blocked_count INTEGER NOT NULL
+                );
+                """
+            )
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_snapshots_emp ON snapshots(employee_id, taken_at);")
+
+            # Fingerprints of exported files, to check later that a file was not changed (src/dashboard/exports.py).
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS exports (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sha256 TEXT NOT NULL,
+                    file_name TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    rows INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    created_by TEXT NOT NULL
+                );
+                """
+            )
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_exports_sha ON exports(sha256);")
+
+    # ---------------------------------------------------------- notifications
+
+    @staticmethod
+    def _notify(cursor: sqlite3.Cursor, employee_id: str, kind: str, text: str) -> None:
+        """Adds a portal notification for an employee inside the caller's write transaction."""
+        cursor.execute(
+            "INSERT INTO notifications (employee_id, created_at, kind, text) VALUES (?, ?, ?, ?);",
+            (employee_id, _now_str(), kind, text),
+        )
+
+    def list_notifications(self, employee_id: str, unread_only: bool = True, limit: int = 20) -> List[dict]:
+        """An employee's notifications, newest first."""
+        conn = self._get_connection()
+        try:
+            return [dict(r) for r in conn.execute(
+                "SELECT id, created_at, kind, text, read_at FROM notifications WHERE employee_id = ?"
+                + (" AND read_at IS NULL" if unread_only else "") + " ORDER BY id DESC LIMIT ?;",
+                (employee_id, int(limit)),
+            ).fetchall()]
+        finally:
+            conn.close()
+
+    def mark_notifications_read(self, employee_id: str) -> int:
+        """Marks all of an employee's notifications as read; returns how many changed."""
+        with self._write_transaction() as cursor:
+            return cursor.execute(
+                "UPDATE notifications SET read_at = ? WHERE employee_id = ? AND read_at IS NULL;",
+                (_now_str(), employee_id),
+            ).rowcount
 
     # ------------------------------------------------------------------ audit
 
@@ -762,6 +843,7 @@ class AttendanceDatabase:
             self._write_audit(cursor, actor, "TICKET_APPROVED", f"ticket #{ticket_id}", {
                 "employee_id": row["employee_id"], "applied_changes": diff, "note": (note or "").strip(),
             })
+            self._notify(cursor, row["employee_id"], "ok", _ticket_notice(ticket_id, "approved", note))
         return diff
 
     def reject_ticket(self, ticket_id: int, actor: str = SYSTEM_ACTOR, note: str = "") -> None:
@@ -771,6 +853,7 @@ class AttendanceDatabase:
             self._write_audit(cursor, actor, "TICKET_REJECTED", f"ticket #{ticket_id}", {
                 "employee_id": row["employee_id"], "note": (note or "").strip(),
             })
+            self._notify(cursor, row["employee_id"], "warn", _ticket_notice(ticket_id, "declined", note))
 
     # ------------------------------------------------------------- schedules
 
@@ -1097,6 +1180,9 @@ class AttendanceDatabase:
             if clear_logs:
                 counts["logs_removed"] = cursor.execute("SELECT COUNT(*) FROM logs;").fetchone()[0]
                 cursor.execute("DELETE FROM logs;")
+                snapshot_files = [r[0] for r in cursor.execute("SELECT file_name FROM snapshots;")]
+                counts["snapshots_removed"] = len(snapshot_files)
+                cursor.execute("DELETE FROM snapshots;")
                 print("[DB] Cleared all attendance logs.")
             if clear_employees:
                 counts["employees_removed"] = cursor.execute("SELECT COUNT(*) FROM employees;").fetchone()[0]
@@ -1106,6 +1192,7 @@ class AttendanceDatabase:
                 cursor.execute("DELETE FROM portal_sessions;")
                 cursor.execute("DELETE FROM tickets;")
                 cursor.execute("DELETE FROM leave_requests;")
+                cursor.execute("DELETE FROM notifications;")
                 cursor.execute("DELETE FROM schedule_blocks WHERE owner_type = ?;", (schedule_rules.OWNER_EMPLOYEE,))
                 print("[DB] Cleared all enrolled employee profiles.")
             if clear_logs or clear_employees:
@@ -1113,6 +1200,10 @@ class AttendanceDatabase:
                     "LOGS_CLEARED" if clear_logs else "EMPLOYEES_CLEARED")
                 self._write_audit(cursor, actor, action, "", counts)
             conn.commit()
+            if clear_logs:  # the pictures go with the blocked attempts they belong to
+                folder = Path(self.db_path).parent / "snapshots"
+                for name in snapshot_files:
+                    (folder / Path(name).name).unlink(missing_ok=True)
             # VACUUM must run outside an active transaction in autocommit mode
             conn.isolation_level = None
             conn.execute("VACUUM;")

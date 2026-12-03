@@ -7,11 +7,11 @@
  *   fallback screen are cached.
  */
 
-const CACHE_NAME = "dccp-portal-shell-v2";
+const CACHE_NAME = "dccp-portal-shell-v3";
 const SHELL_ASSETS = [
   "/offline",
   "/manifest.webmanifest",
-  "/static/portal.css?v=7",
+  "/static/portal.css?v=8",
   "/static/pwa.js",
   "/static/icon.svg",
   "/icon-192.png",

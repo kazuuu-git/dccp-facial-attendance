@@ -5,7 +5,7 @@ insightface>=0.7.3
 onnxruntime>=1.15.0
 torch
 torchvision
-streamlit>=1.25.0
+streamlit>=1.67.0
 pandas>=2.0.0
 starlette>=0.27.0
 uvicorn>=0.23.0

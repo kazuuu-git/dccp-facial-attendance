@@ -122,7 +122,7 @@ except Exception as e:
     ) from e
 
 # Diagnostics mode reads enrolled identities through a read-only connection only.
-from src.database import backup, readonly_roster
+from src.database import backup, readonly_roster, snapshots
 from src.database.readonly_roster import ReadOnlyEmployeeRoster
 
 GREEN = (0, 200, 0)
@@ -245,6 +245,12 @@ def run_attendance_scanner(
                 print(f"[INFO] Daily database backup saved: {saved.name}")
         except Exception as e:  # a backup problem must never stop attendance
             print(f"[WARN] Daily database backup failed: {e}")
+        try:
+            removed = snapshots.prune(db)
+            if removed:
+                print(f"[INFO] Deleted {removed} blocked-attempt snapshot(s) older than {snapshots.KEEP_DAYS} days.")
+        except Exception as e:
+            print(f"[WARN] Could not delete old snapshots: {e}")
     liveness_engine = PassiveLivenessEngine()
     recognition_engine = FaceRecognitionEngine()
 
@@ -419,6 +425,7 @@ def run_attendance_scanner(
                                 similarity_score=sim_score,
                             )
                             last_logged_time["SPOOF"] = now_ts
+                            _snapshot_if_repeated(db, emp_id, frame, bbox)
 
                     elif emp_id is not None:
                         banner_color = (0, 200, 0)  # Green for verified employee
@@ -503,6 +510,24 @@ def run_attendance_scanner(
             print(f"[WARN] Closing scanner windows failed: {err}")
         _print_latency("recognition", rec_times)
         _print_latency("liveness", live_times)
+
+
+def _snapshot_if_repeated(db, emp_id, frame, bbox) -> None:
+    """
+    Saves a picture when this blocked attempt makes a burst that raises a
+    security alert (src/database/snapshots.py). Never stops the scanner.
+    """
+    try:
+        count = snapshots.blocked_burst_count(db, emp_id)
+        if snapshots.should_take(count):
+            picture = frame.copy()
+            if bbox is not None:
+                x1, y1, x2, y2 = (int(v) for v in bbox[:4])
+                cv2.rectangle(picture, (x1, y1), (x2, y2), RED, 2)
+            path = snapshots.save_snapshot(db, emp_id, picture, count)
+            print(f"[SECURITY ALERT] {count} blocked attempts in a row: snapshot saved ({path.name}).")
+    except Exception as err:
+        print(f"[WARN] Could not save the blocked-attempt snapshot: {err}")
 
 
 def main(argv: Optional[List[str]] = None) -> int:

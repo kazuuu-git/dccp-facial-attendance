@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from src.dashboard import analytics, export_utils, predictive
+from src.dashboard import analytics, export_utils, exports, predictive
 from src.dashboard.dtr_calendar import month_calendar_html
 from src.dashboard.schedule_calendar import week_calendar_html
 from src.database.db_manager import (
@@ -19,7 +19,7 @@ from src.database.db_manager import (
     TICKET_REJECTED,
     AttendanceDatabase,
 )
-from src.database import portal_accounts, schedule_rules
+from src.database import portal_accounts, schedule_rules, snapshots
 from src.database.days_off import LEAVE_TYPES, DaysOff, ph_regular_holidays
 from src.liveness.anti_spoof import PassiveLivenessEngine
 from src.recognition.matcher import FaceRecognitionEngine
@@ -253,10 +253,92 @@ def _render_security_alerts():
                     f"{ALERT_WINDOW_MINUTES:g} minutes of the previous one. A blocked attempt is not "
                     "necessarily a confirmed spoof (e.g. poor lighting)."
                 )
+                _render_alert_snapshots(db, alert)
             with col_btn:
                 if st.button("Acknowledge", key=f"ack_{alert['key']}", use_container_width=True):
                     db.acknowledge_alert(alert["key"], alert["count"], actor=DASHBOARD_ACTOR)
                     st.rerun()
+
+
+LIVE_EVENTS = ["Time-in", "Time-out", "Blocked attempt"]
+LIVE_EVENT_COLORS = ["#16a34a", "#2563eb", "#dc2626"]
+
+
+def _hour_label(hour):
+    return f"{hour % 12 or 12} {'AM' if hour < 12 else 'PM'}"
+
+
+def live_chart_data(df, today=None):
+    """
+    (today_by_hour, last_7_days) for the Live Attendance Logs charts, long
+    format with columns label / Event / Count. Time-ins and time-outs count
+    scans that passed; blocked attempts count by the time they happened.
+    """
+    today = today or datetime.now().date()
+    events = []  # (date, hour, event)
+    if not df.empty:
+        for row in df.itertuples(index=False):
+            status = str(row.spoof_status)
+            if status == "Passed":
+                for value, event in ((row.time_in, "Time-in"), (row.time_out, "Time-out")):
+                    try:
+                        events.append((row.date, datetime.strptime(str(value), "%I:%M:%S %p").hour, event))
+                    except ValueError:
+                        pass  # "--": no time-out yet
+            elif status.startswith("Failed"):
+                try:
+                    at = datetime.strptime(str(row.last_activity)[:19], "%Y-%m-%d %H:%M:%S")
+                    events.append((at.date().isoformat(), at.hour, "Blocked attempt"))
+                except ValueError:
+                    pass
+    ev = pd.DataFrame(events, columns=["date", "hour", "Event"])
+
+    todays = ev[ev["date"] == today.isoformat()]
+    hours = list(todays["hour"]) + [7, 18]  # always show at least 7 AM to 6 PM
+    rows = []
+    for hour in range(min(hours), max(hours) + 1):
+        for event in LIVE_EVENTS:
+            rows.append({"label": _hour_label(hour), "Event": event,
+                         "Count": int(((todays["hour"] == hour) & (todays["Event"] == event)).sum())})
+    by_hour = pd.DataFrame(rows)
+
+    rows = []
+    for back in range(6, -1, -1):
+        day = today - timedelta(days=back)
+        on_day = ev[ev["date"] == day.isoformat()]
+        for event in LIVE_EVENTS:
+            rows.append({"label": "Today" if back == 0 else f"{day:%a} {day.day}", "Event": event,
+                         "Count": int((on_day["Event"] == event).sum())})
+    return by_hour, pd.DataFrame(rows)
+
+
+def _render_live_charts(df):
+    by_hour, by_day = live_chart_data(df)
+    col_hour, col_day = st.columns(2)
+    for col, data, title, x_title in ((col_hour, by_hour, "Today by hour", None),
+                                      (col_day, by_day, "Last 7 days", None)):
+        with col:
+            st.markdown(f"**{title}**")
+            chart = _bar(data, "label", "Count", x_title=x_title, y_title="Scans", stack_field="Event",
+                         color_domain=LIVE_EVENTS, color_range=LIVE_EVENT_COLORS).properties(height=240)
+            st.altair_chart(chart, use_container_width=True)
+
+
+def _render_alert_snapshots(db, alert):
+    """The scanner's pictures from this burst of blocked attempts (src/database/snapshots.py)."""
+    until = (datetime.strptime(alert["last_at"], "%Y-%m-%d %H:%M:%S") + timedelta(minutes=1)).strftime(
+        "%Y-%m-%d %H:%M:%S")
+    pictures = snapshots.list_snapshots(db, alert["employee_id"], since=alert["first_at"], until=until)
+    if not pictures:
+        st.caption("No snapshot for this alert (taken by the scanner from now on, when an alert is raised).")
+        return
+    cols = st.columns(min(len(pictures), 3))
+    for col, pic in zip(cols, reversed(pictures[:3])):
+        with col:
+            taken = datetime.strptime(pic["taken_at"], "%Y-%m-%d %H:%M:%S")
+            st.image(str(pic["path"]), use_container_width=True,
+                     caption=f"{taken:%I:%M:%S %p} · attempt {pic['blocked_count']}")
+    st.caption(f"Snapshots are kept for {snapshots.KEEP_DAYS} days.")
 
 
 def _render_live_logs(status_choice, category_choice, search):
@@ -284,6 +366,10 @@ def _render_live_logs(status_choice, category_choice, search):
     with met3:
         st.metric(label="Blocked attempts", value=metric_values[2], help=METRIC_HELP_BLOCKED, border=True)
 
+    if not is_sample:
+        # Charts follow the category and search filters, and always show passed and blocked scans.
+        _render_live_charts(filter_logs(df, STATUS_ALL, category_choice, search))
+
     display_df = filter_logs(df, status_choice, category_choice, search)
     columns = [c for c in LOG_DISPLAY_COLUMNS if c in display_df.columns]
 
@@ -300,6 +386,41 @@ def _render_live_logs(status_choice, category_choice, search):
         hide_index=True,
         column_config={c: LOG_COLUMN_LABELS[c] for c in columns},
     )
+
+
+REQUEST_CHECK_SECONDS = 15
+
+
+def pending_requests(db):
+    """Pending tickets and leave requests for HR: {key: message}, oldest first."""
+    out = {}
+    for t in reversed(db.list_tickets(status="PENDING")):
+        who = t.get("employee_name") or t["employee_id"]
+        out[f"ticket-{t['id']}"] = f"New ticket #{t['id']} from {who}: change of details."
+    for r in reversed(DaysOff(db).list_leave(status="PENDING")):
+        who = r.get("employee_name") or r["employee_id"]
+        out[f"leave-{r['id']}"] = (f"New leave request from {who}: {r['leave_type'].lower()}, "
+                                   f"{r['start_date']} to {r['end_date']}.")
+    return out
+
+
+def watch_requests():
+    """
+    Pop-up notifications for HR. On opening the dashboard: how many requests
+    are waiting. Afterwards, checked every REQUEST_CHECK_SECONDS: each new
+    ticket or leave request. Runs as a fragment, so it never reloads the page.
+    """
+    current = pending_requests(AttendanceDatabase())
+    seen = st.session_state.get("seen_requests")
+    st.session_state["seen_requests"] = set(current)
+    if seen is None:
+        if current:
+            st.toast(f"{len(current)} request(s) waiting for HR. See Tickets and Leave & Holidays.",
+                     icon=":material/notifications:", duration="long")
+        return
+    for key, message in current.items():
+        if key not in seen:
+            st.toast(message, icon=":material/notifications_active:", duration="long")
 
 
 def render_logs_view():
@@ -1155,13 +1276,9 @@ def render_dtr_view():
     st.caption(f"Total undertime this month: {int(total_minutes // 60)} h {int(round(total_minutes % 60))} min. "
                "AM = sessions starting before 12:00 noon; PM = from 12:00 noon. Times are 12-hour.")
     st.dataframe(dtr, hide_index=True, use_container_width=True)
-    st.download_button(
-        "Download DTR (CSV)",
-        export_utils.convert_df_to_csv(dtr),
-        file_name=f"DTR_{emp_id}_{year}-{month:02d}.csv",
-        mime="text/csv",
-        type="primary",
-    )
+    emp_name = emp_row.iloc[0]["full_name"] if not emp_row.empty else emp_id
+    _locked_downloads(dtr, f"DTR_{emp_id}_{year}-{month:02d}", f"Daily Time Record – {month_name} {year}",
+                      f"{emp_name} ({emp_id})", key="dtr_download")
     st.caption("To print, use the browser's Print (Ctrl+P).")
 
 
@@ -1659,11 +1776,71 @@ def render_analytics_view():
             )
 
 
+EXPORT_CHECK_HINT = "Check it in the dashboard: Export Attendance > Check an exported file."
+
+
+def _locked_downloads(df, base_name, title, subtitle, key, column_labels=None, disabled=False, pdf_columns=None):
+    """
+    "Locked PDF" and "CSV" download buttons. Each file is made when its
+    button is clicked, and its fingerprint is saved then, so the exact file
+    handed out can be checked later (src/dashboard/exports.py).
+    """
+    db = AttendanceDatabase()
+    pdf_df = (df[pdf_columns] if pdf_columns else df).rename(columns=column_labels or {})
+
+    def build(kind):
+        def make():
+            if kind == exports.KIND_PDF:
+                data = exports.locked_pdf(pdf_df, title, subtitle, footer=EXPORT_CHECK_HINT)
+                name = f"{base_name}.pdf"
+            else:
+                data = export_utils.convert_df_to_csv(df)
+                name = f"{base_name}.csv"
+            exports.record_export(db, data, name, kind, len(df), DASHBOARD_ACTOR)
+            return data
+        return make
+
+    col_pdf, col_csv = st.columns(2)
+    with col_pdf:
+        st.download_button("Locked PDF", data=build(exports.KIND_PDF), file_name=f"{base_name}.pdf",
+                           mime="application/pdf", type="primary", use_container_width=True,
+                           disabled=disabled, on_click="ignore", key=f"{key}_pdf",
+                           help="Pages are pictures of the table, so the text can't be edited.")
+    with col_csv:
+        st.download_button("CSV", data=build(exports.KIND_CSV), file_name=f"{base_name}.csv",
+                           mime="text/csv", use_container_width=True, disabled=disabled, on_click="ignore",
+                           key=f"{key}_csv", help="For Excel or payroll. A CSV can be edited, but any change "
+                                                  "is detected by 'Check an exported file'.")
+    st.caption("Every download is fingerprinted and recorded in the audit log, so a file handed back later can "
+               "be checked for changes.")
+
+
+def _render_export_check():
+    """Upload a file that was handed back: is it exactly as exported?"""
+    _section("Check an exported file")
+    st.caption("Upload a PDF or CSV downloaded from this dashboard to see whether it was changed. Even opening "
+               "a CSV in Excel and saving it again counts as a change.")
+    upload = st.file_uploader("Exported file", type=["pdf", "csv"], key="export_check",
+                              label_visibility="collapsed")
+    data = upload.getvalue() if upload is not None else None
+    if not isinstance(data, bytes) or not data:
+        return
+    matches = exports.check_file(AttendanceDatabase(), data)
+    if matches:
+        first = matches[0]
+        st.success(f"Unchanged. This is exactly the {first['kind']} \"{md_escape(first['file_name'])}\" "
+                   f"({first['rows']} row(s)) downloaded on {md_escape(first['created_at'])} by "
+                   f"{md_escape(first['created_by'])}.")
+    else:
+        st.error("Not an unchanged export. This file was edited after it was downloaded, or it was not "
+                 "downloaded from this dashboard.")
+
+
 def render_export_view():
     inject_custom_css()
     _header(
         "Data Export Hub",
-        "Download attendance records as CSV.",
+        "Download attendance records as a locked PDF or CSV.",
         group="Records",
     )
 
@@ -1749,14 +1926,11 @@ def render_export_view():
             "blocked log entries. It is a raw attendance-log export, not a calculated payroll report."
         )
 
-        st.download_button(
-            label="Download Attendance Log (CSV)",
-            data=export_utils.convert_df_to_csv(filtered_export_df) if has_filtered_records else b"",
-            file_name="attendance_log_export.csv",
-            mime="text/csv",
-            type="primary",
-            use_container_width=True,
-            disabled=not has_filtered_records,
+        _locked_downloads(
+            filtered_export_df, f"attendance_log_{datetime.now():%Y%m%d_%H%M}", "DCCP Attendance Log",
+            f"{len(filtered_export_df)} record(s)" + (" · payroll-ready only" if payroll_only else ""),
+            key="export_log", column_labels=LOG_COLUMN_LABELS, disabled=not has_filtered_records,
+            pdf_columns=[c for c in LOG_DISPLAY_COLUMNS if c in filtered_export_df.columns],
         )
 
     with col_preview:
@@ -1767,6 +1941,7 @@ def render_export_view():
             st.info("No records match the selected filter criteria.")
         else:
             st.info("No attendance records to export yet.")
+        _render_export_check()
 
 
 # ------------------------------------------------------------ leave & holidays
