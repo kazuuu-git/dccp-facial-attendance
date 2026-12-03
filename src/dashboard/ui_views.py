@@ -96,6 +96,7 @@ def inject_custom_css():
         /* Desktop console: narrower side margins than Streamlit's 5rem, so
            tables fit a 1366 px laptop screen without scrolling sideways. */
         [data-testid="stMainBlockContainer"] { padding: 2.75rem 2rem 1rem 2rem; }
+        [data-testid="stElementContainer"]:has(> [data-testid="stMarkdown"] style) { display: none; }
         /* Overview panels */
         .panel-head { display: flex; align-items: center; gap: 0.5rem; margin: 0 0 0.35rem 0;
             font-size: 1rem; font-weight: 600; line-height: 1.4; }
@@ -105,6 +106,7 @@ def inject_custom_css():
         .st-key-overview_tiles [data-testid="stMetricValue"] { font-size: 1.7rem; }
         /* Below 1400 px (small laptops) the Overview's panel rows stack, so tables keep their width. */
         @media (max-width: 1399px) {
+            .st-key-overview_tiles [data-testid="stMetricValue"] { font-size: 1.3rem; }
             .st-key-ov_attention > [data-testid="stLayoutWrapper"] > [data-testid="stHorizontalBlock"],
             .st-key-ov_activity > [data-testid="stLayoutWrapper"] > [data-testid="stHorizontalBlock"] {
                 flex-wrap: wrap; }
@@ -320,8 +322,9 @@ def live_chart_data(df, today=None):
 
 
 def _live_chart(data, height=240):
-    return _bar(data, "label", "Count", y_title="Scans", stack_field="Event",
-                color_domain=LIVE_EVENTS, color_range=LIVE_EVENT_COLORS).properties(height=height)
+    chart = _bar(data, "label", "Count", y_title="Scans", stack_field="Event",
+                 color_domain=LIVE_EVENTS, color_range=LIVE_EVENT_COLORS)
+    return chart.properties(height=height or "container")
 
 
 def _render_live_charts(df):
@@ -379,7 +382,7 @@ def _render_alert_row(db, alert, compact=False):
     where = "c" if compact else "f"
     with st.container(border=True):
         if compact:
-            col_pic, col_text, col_btn = st.columns([1, 2.2, 1.5], vertical_alignment="center")
+            col_pic, col_text, col_btn = st.columns([1, 2, 1.7], vertical_alignment="center")
         else:
             col_text, col_pic, col_btn = st.columns([3, 5, 2], vertical_alignment="center")
         with col_text:
@@ -492,19 +495,105 @@ def watch_requests():
 OVERVIEW_REFRESH_SECONDS = 10
 # The Overview is one screen of fixed panels (like a SIEM home page): each
 # list shows a fixed number of rows, never scrolls, and links to the full page.
-OVERVIEW_ROWS = 5         # Not timed in
-OVERVIEW_EVENTS = 4       # Latest activity
 OVERVIEW_ALERTS = 2
 OVERVIEW_SNAPSHOT_PX = 104
-OVERVIEW_PANEL_PX = 312   # the attention row
-OVERVIEW_FEED_PX = 272    # the activity row
-OVERVIEW_CHART_PX = 160
-_ROW_PX, _HEAD_PX = 35, 38
+OVERVIEW_LIST_ROWS = 30   # rows sent to each list; the browser shows as many as fit (see _overview_css)
+# Panel height: half of the window below the page title and tiles, never
+# less than OV_MIN_PANEL_PX (small screens then scroll the page instead).
+OV_ABOVE_PANELS_PX = 360  # page title + tiles + the gaps and bottom margin (measured)
+OV_BANNER_PX = 75         # each warning banner above the tiles
+OV_MIN_PANEL_PX = 240
+OV_SUBTITLE_PX = 32       # the title of a second list inside a panel
+OV_TABLE_ROW_PX = 34
 
 
-def _table_height(rows):
-    """Exact height for `rows` rows, so a table shows them all without a scrollbar."""
-    return _HEAD_PX + _ROW_PX * rows + 2
+def _overview_css(banners=0):
+    """
+    The Overview fills the browser window at any size: each panel row takes
+    half of the height left under the tiles, charts stretch to their panel,
+    and each list shows only the rows that fit its panel (CSS container
+    queries), so there is no scrollbar and no empty tail on a big screen.
+    """
+    reveal = chr(10).join(
+        f"@container ovlist (min-height: {OV_TABLE_ROW_PX * (k + 1) + 2}px) "
+        f"{{ .ov-fill:not(.titled) tbody tr.r{k} {{ display: table-row; }} }}" + chr(10)
+        + f"@container ovlist (min-height: {OV_SUBTITLE_PX + OV_TABLE_ROW_PX * (k + 1) + 2}px) "
+        f"{{ .ov-fill.titled tbody tr.r{k} {{ display: table-row; }} }}"
+        for k in range(1, OVERVIEW_LIST_ROWS + 1))
+    # A "natural" list with n rows asks for its full height first and shrinks if the panel is short.
+    natural = "\n".join(
+        f'[class*="st-key-ov_p_"] [data-testid="stElementContainer"]:has(.ov-fill.nat-{n}) '
+        f"{{ flex: 0 0 {OV_TABLE_ROW_PX * (n + 1) + 4}px; max-height: calc(100% - 3rem); }}"
+        for n in range(1, OVERVIEW_LIST_ROWS + 1))
+    return f"""<style>
+    [data-testid="stLayoutWrapper"]:has(> [class*="st-key-ov_p_"]) {{
+        height: max({OV_MIN_PANEL_PX}px, calc((100vh - {OV_ABOVE_PANELS_PX + banners * OV_BANNER_PX}px) / 2)); }}
+    [class*="st-key-ov_p_"] {{ height: 100%; overflow: hidden; flex-wrap: nowrap; }}
+    [class*="st-key-ov_p_"] [data-testid="stElementContainer"]:has(.ov-fill),
+    [class*="st-key-ov_p_"] [data-testid="stElementContainer"]:has([data-testid="stVegaLiteChart"]) {{
+        flex: 1 1 0; min-height: 0; }}
+    {natural}
+    [class*="st-key-ov_p_"] [data-testid="stElementContainer"]:has(.ov-fill) div:has(.ov-fill) {{ height: 100%; }}
+    .ov-fill {{ height: 100%; container: ovlist / size; overflow: hidden; }}
+    .ov-table {{ width: 100%; border-collapse: collapse; font-size: 0.875rem; table-layout: auto; margin: 0; }}
+    .ov-table th, .ov-table td {{ height: {OV_TABLE_ROW_PX}px; padding: 0 0.6rem; text-align: left;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 15rem;
+        border: none; border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent); }}
+    .ov-table th {{ font-weight: 500; opacity: 0.65; background: color-mix(in srgb, currentColor 5%, transparent); }}
+    .ov-table tbody tr {{ display: none; }}
+    .ov-fill.titled .ov-sub, .ov-fill.titled thead {{ display: none; }}
+    @container ovlist (min-height: {OV_SUBTITLE_PX + OV_TABLE_ROW_PX * 2 + 2}px) {{
+        .ov-fill.titled .ov-sub {{ display: flex; }} .ov-fill.titled thead {{ display: table-header-group; }} }}
+    .ov-sub {{ height: {OV_SUBTITLE_PX}px; align-items: center; }}
+    .ov-fill.titled.empty .ov-sub, .ov-fill.titled.empty .ov-empty {{ display: none; }}
+    .ov-empty {{ font-size: 0.875rem; opacity: 0.6; }}
+    @container ovlist (min-height: {OV_SUBTITLE_PX + 26}px) {{
+        .ov-fill.titled.empty .ov-sub {{ display: flex; }} .ov-fill.titled.empty .ov-empty {{ display: block; }} }}
+    .ov-table tbody tr:hover {{ background: color-mix(in srgb, currentColor 5%, transparent); }}
+    .ov-chip {{ display: inline-block; padding: 0 0.45rem; border-radius: 999px; font-size: 0.78rem;
+        line-height: 1.35rem; font-weight: 500; }}
+    .ov-chip.red {{ background: rgba(220, 38, 38, 0.18); color: #f87171; }}
+    .ov-chip.amber {{ background: rgba(217, 119, 6, 0.2); color: #fbbf24; }}
+    .ov-chip.green {{ background: rgba(22, 163, 74, 0.2); color: #4ade80; }}
+    .ov-chip.blue {{ background: rgba(37, 99, 235, 0.22); color: #60a5fa; }}
+    {reveal}
+    </style>"""
+
+
+def _ov_list(df, columns, chips=None, empty="Nothing to show.", natural=False, title=None):
+    """
+    A plain table for an Overview panel. All OVERVIEW_LIST_ROWS rows are sent;
+    the panel's CSS shows only those that fit (row k needs k+1 row heights).
+    `chips`: {column: {value: colour}} draws those values as coloured labels.
+    `natural`: take only the height its rows need (shrinking if the panel is
+    short), so a list below it gets the rest of the panel.
+    `title`: a heading for a second list in a panel, shown only when at
+    least one row fits.
+    """
+    if df.empty:
+        if title:  # title and note, shown only if they fit
+            st.markdown(f'<div class="ov-fill titled empty"><div class="panel-head ov-sub">{html.escape(title)}'
+                        f'<span class="panel-count">0</span></div><div class="ov-empty">{html.escape(empty)}</div>'
+                        '</div>', unsafe_allow_html=True)
+        else:
+            st.caption(empty)
+        return
+    chips = chips or {}
+    head = "".join(f"<th>{html.escape(c)}</th>" for c in columns)
+    body = []
+    for k, row in enumerate(df[columns].head(OVERVIEW_LIST_ROWS).itertuples(index=False), start=1):
+        cells = []
+        for col, value in zip(columns, row):
+            text = "" if pd.isna(value) else str(value)
+            colour = chips.get(col, {}).get(text)
+            inner = f'<span class="ov-chip {colour}">{html.escape(text)}</span>' if colour else html.escape(text)
+            cells.append(f'<td title="{html.escape(text)}">{inner}</td>')
+        body.append(f'<tr class="r{k}">{"".join(cells)}</tr>')
+    fill = "ov-fill" + (f" nat-{len(body)}" if natural else "") + (" titled" if title else "")
+    sub = (f'<div class="panel-head ov-sub">{html.escape(title)}<span class="panel-count">{len(df)}</span></div>'
+           if title else "")
+    st.markdown(f'<div class="{fill}">{sub}<table class="ov-table"><thead><tr>{head}</tr></thead>'
+                f'<tbody>{"".join(body)}</tbody></table></div>', unsafe_allow_html=True)
 
 
 def _ago(seconds):
@@ -529,16 +618,20 @@ def _scanner_tile(scanners):
 
 
 def _render_scanner_problems(scanners, someone_expected_now):
-    """A banner only when a scanner needs attention; a running scanner is just the tile."""
+    """A banner only when a scanner needs attention; a running scanner is just the tile. Returns the banner count."""
+    shown = 0
     for sc in scanners:
         name = f"**{md_escape(sc['name'])}**"
         if sc["state"] == scanner_status.OFFLINE:
             st.error(f"Scanner not responding · {name} · last check-in {_ago(sc['seconds_ago'])}. It may have "
                      "crashed or the PC may be off" + (" while classes or work are in progress" if
                                                       someone_expected_now else "") + ".", icon=":material/error:")
+            shown += 1
         elif sc["state"] == scanner_status.STOPPED and someone_expected_now:
             st.error(f"Scanner stopped · {name} · closed {_ago(sc['seconds_ago'])} · classes or work are in "
                      "progress, so scans are being missed.", icon=":material/videocam_off:")
+            shown += 1
+    return shown
 
 
 def _panel_head(title, count=None, alarm=False, link=None):
@@ -563,26 +656,25 @@ def _go_button(label, view, key):
         st.rerun()
 
 
-def _render_missing_panel(missing):
-    more = len(missing) - OVERVIEW_ROWS
+STATUS_CHIPS = {overview.NOT_IN_YET: "amber", overview.MISSED: "red"}
+EVENT_CHIPS = {overview.EVENT_IN: "green", overview.EVENT_OUT: "blue", overview.EVENT_BLOCKED: "red"}
+
+
+def _render_missing_panel(missing, upcoming):
     _panel_head("Not timed in", len(missing), alarm=True,
-                link=(f"{more} more · Daily Time Record", "Daily Time Record", "ov_more_missing") if more > 0 else None)
+                link=("Daily Time Record", "Daily Time Record", "ov_more_missing") if not missing.empty else None)
     if missing.empty:
         st.success("Everyone expected so far has timed in.", icon=":material/check_circle:")
-        return
-    shown = missing.drop(columns=["Employee ID", "Category"]).head(OVERVIEW_ROWS)
-    shown = shown.rename(columns={"Waiting (min)": "Waiting"})
-    shown["Waiting"] = [f"{int(v)} min" if pd.notna(v) else "" for v in shown["Waiting"]]
-    st.dataframe(shown, hide_index=True, use_container_width=True, height=_table_height(len(shown)),
-                 column_config={
-                     "Status": st.column_config.TextColumn(
-                         help=f"{overview.NOT_IN_YET}: the block has started. {overview.MISSED}: it ended with no "
-                              "time-in (Absent in the Daily Time Record)."),
-                     "Waiting": st.column_config.TextColumn(width="small", help="Since the block started."),
-                 })
+    else:
+        shown = missing.rename(columns={"Waiting (min)": "Waiting"})
+        shown["Waiting"] = [f"{int(v)} min" if pd.notna(v) else "" for v in shown["Waiting"]]
+        _ov_list(shown, ["Status", "Name", "Block", "Scheduled", "Waiting"], chips={"Status": STATUS_CHIPS},
+                 natural=True)
+    # The rest of the panel: who is expected next.
+    _ov_list(upcoming, overview.UPCOMING_COLUMNS, empty="No more classes or shifts today.", title="Starting soon")
 
 
-def _render_alerts_panel(db, alerts):
+def _render_alerts_panel(db, alerts, logs):
     more = len(alerts) - OVERVIEW_ALERTS
     _panel_head("Security alerts", len(alerts), alarm=True,
                 link=(f"{more} more · Live Attendance Logs", "Live Attendance Logs", "ov_more_alerts")
@@ -591,6 +683,10 @@ def _render_alerts_panel(db, alerts):
         st.success("No open alerts.", icon=":material/verified_user:")
     for alert in alerts[:OVERVIEW_ALERTS]:
         _render_alert_row(db, alert, compact=True)
+    # The rest of the panel: the latest blocked attempts, as many as fit.
+    events = overview.recent_events(logs, n=200)
+    blocked = events[events["Event"] == overview.EVENT_BLOCKED] if not events.empty else events
+    _ov_list(blocked, ["When", "Name", "Employee ID"], empty="No blocked attempts.", title="Recent blocked attempts")
 
 
 def _render_overview():
@@ -600,7 +696,8 @@ def _render_overview():
     employees = export_utils.fetch_enrolled_employees()
     sessions = analytics.sessions_from_logs(logs)
     days_off = DaysOff(db).days_off_map(now.date(), now.date())
-    status = overview.today_status(sessions, employees, db.list_schedule_rows(), now, days_off)
+    schedule_rows = db.list_schedule_rows()
+    status = overview.today_status(sessions, employees, schedule_rows, now, days_off)
     missing = status["missing"]
     not_in = missing[missing["Status"] == overview.NOT_IN_YET] if not missing.empty else missing
     alerts = [a for a in db.find_security_alerts() if not a["acknowledged"]]
@@ -612,10 +709,12 @@ def _render_overview():
     pending = pending_requests(db)
     tickets = sum(k.startswith("ticket-") for k in pending)
 
-    _render_scanner_problems(scanners, someone_expected_now=not not_in.empty or bool(status["present"]))
+    banners = _render_scanner_problems(scanners, someone_expected_now=not not_in.empty or bool(status["present"]))
     if status["holiday"]:
         st.info(f"Today is a holiday ({md_escape(status['holiday'])}): nobody is expected.",
                 icon=":material/celebration:")
+        banners += 1
+    st.markdown(_overview_css(banners), unsafe_allow_html=True)  # panel sizes depend on the banners
 
     # Row 1: the numbers.
     scan_value, scan_detail, scan_ok = _scanner_tile(scanners)
@@ -640,28 +739,25 @@ def _render_overview():
             st.metric(label, value, delta=delta, delta_color=delta_color, delta_arrow="off", help=help_text,
                       border=True)
 
-    # Row 2: what needs attention.
+    # Row 2: what needs attention. Panel heights follow the window (_overview_css).
     col_missing, col_alerts = st.container(key="ov_attention").columns([3, 2])
-    with col_missing, st.container(border=True, height=OVERVIEW_PANEL_PX):
-        _render_missing_panel(missing)
-    with col_alerts, st.container(border=True, height=OVERVIEW_PANEL_PX):
-        _render_alerts_panel(db, alerts)
+    with col_missing, st.container(border=True, key="ov_p_missing"):
+        _render_missing_panel(missing, overview.upcoming_today(employees, schedule_rows, now, days_off))
+    with col_alerts, st.container(border=True, key="ov_p_alerts"):
+        _render_alerts_panel(db, alerts, logs)
 
     # Row 3: what is happening.
     by_hour, by_day = live_chart_data(logs)
     col_feed, col_hour, col_day = st.container(key="ov_activity").columns([5, 4, 3])
-    with col_feed, st.container(border=True, height=OVERVIEW_FEED_PX):
+    with col_feed, st.container(border=True, key="ov_p_feed"):
         _panel_head("Latest activity", link=("All logs", "Live Attendance Logs", "ov_all_logs"))
-        events = overview.recent_events(logs, OVERVIEW_EVENTS)
-        if events.empty:
-            st.caption("No scans yet.")
-        else:
-            st.dataframe(events[["When", "Event", "Name"]], hide_index=True, use_container_width=True,
-                         height=_table_height(len(events)))
-    for col, data, title in ((col_hour, by_hour, "Today by hour"), (col_day, by_day, "Last 7 days")):
-        with col, st.container(border=True, height=OVERVIEW_FEED_PX):
+        _ov_list(overview.recent_events(logs, OVERVIEW_LIST_ROWS), ["When", "Event", "Name"],
+                 chips={"Event": EVENT_CHIPS}, empty="No scans yet.")
+    for col, data, title, key in ((col_hour, by_hour, "Today by hour", "ov_p_hour"),
+                                  (col_day, by_day, "Last 7 days", "ov_p_day")):
+        with col, st.container(border=True, key=key):
             _panel_head(title)
-            st.altair_chart(_live_chart(data, OVERVIEW_CHART_PX), use_container_width=True)
+            st.altair_chart(_live_chart(data, height=None), width="stretch", height="stretch")
 
 
 def render_overview_view():

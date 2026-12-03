@@ -100,6 +100,32 @@ def _missing_row(status: str, emp: dict, block: dict, b_start: datetime, now: da
             "Waiting (min)": max(0, int((now - b_start).total_seconds() // 60)) if status == NOT_IN_YET else None}
 
 
+UPCOMING_COLUMNS = ["Starts", "Name", "Block", "In"]
+
+
+def upcoming_today(employees: pd.DataFrame, schedule_rows: list, now: Optional[datetime] = None,
+                   days_off: Optional[dict] = None) -> pd.DataFrame:
+    """Classes and shifts that start later today (soonest first), for people not on leave or a holiday."""
+    now = now or datetime.now()
+    today = now.date()
+    rows = []
+    for emp in employees.to_dict("records") if not employees.empty else []:
+        if day_off(days_off, emp["employee_id"], today):
+            continue
+        _, blocks = schedule_rules.effective_blocks(schedule_rows, emp["employee_id"], emp.get("category"), today)
+        for block in blocks:
+            b_start, _ = schedule_rules.block_window(block, today)
+            if b_start <= now:
+                continue
+            minutes = int((b_start - now).total_seconds() // 60)
+            rows.append((b_start, {"Starts": schedule_rules.format_12h(block["start"]),
+                                   "Name": emp.get("full_name") or emp["employee_id"],
+                                   "Block": block.get("label") or "Scheduled block",
+                                   "In": f"{minutes} min" if minutes < 60 else f"{minutes // 60} h {minutes % 60} min"}))
+    rows.sort(key=lambda r: (r[0], r[1]["Name"]))
+    return pd.DataFrame([r[1] for r in rows], columns=UPCOMING_COLUMNS)
+
+
 def recent_events(logs: pd.DataFrame, n: int = 15) -> pd.DataFrame:
     """The latest `n` time-ins, time-outs and blocked attempts, newest first."""
     columns = ["When", "Event", "Employee ID", "Name"]

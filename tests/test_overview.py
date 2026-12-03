@@ -66,6 +66,39 @@ class TestTodayStatus(unittest.TestCase):
         self.assertEqual((st["expected"], st["missing"].empty), (set(), True))
 
 
+class TestUpcomingToday(unittest.TestCase):
+    def test_soonest_first_and_leave_skipped(self):
+        up = overview.upcoming_today(TWO, TWO_ROWS, now=at("07:00"))
+        self.assertEqual(list(up.columns), overview.UPCOMING_COLUMNS)
+        self.assertEqual(list(up["Starts"]), ["7:30 AM", "7:30 AM", "3:30 PM", "3:30 PM"])
+        self.assertEqual(up.iloc[0]["In"], "30 min")
+        self.assertEqual(up.iloc[2]["In"], "8 h 30 min")
+        up = overview.upcoming_today(TWO, TWO_ROWS, now=at("08:00"), days_off={("F2", MON): ("On leave", "Sick")})
+        self.assertEqual(list(zip(up["Name"], up["Starts"])), [("Faculty One", "3:30 PM")],
+                         "F2 is on leave; F1's morning class has started")
+        self.assertTrue(overview.upcoming_today(TWO, TWO_ROWS, now=at("18:00")).empty, "nothing left today")
+
+
+class TestOverviewLists(unittest.TestCase):
+    def test_list_escapes_text_and_numbers_rows_for_the_css(self):
+        from src.dashboard import ui_views
+        df = pd.DataFrame([{"Status": overview.MISSED, "Name": "<b>Eve</b>"}, {"Status": overview.NOT_IN_YET,
+                                                                             "Name": "Al"}])
+        st = mock.MagicMock()
+        with mock.patch.object(ui_views, "st", st):
+            ui_views._ov_list(df, ["Status", "Name"], chips={"Status": ui_views.STATUS_CHIPS}, natural=True)
+        markup = st.markdown.call_args.args[0]
+        self.assertIn("&lt;b&gt;Eve&lt;/b&gt;", markup)
+        self.assertNotIn("<b>Eve", markup)
+        self.assertIn('class="ov-fill nat-2"', markup)
+        self.assertIn('<tr class="r1">', markup)
+        self.assertIn('<tr class="r2">', markup)
+        self.assertIn('ov-chip red', markup)
+        css = ui_views._overview_css(banners=1)
+        self.assertIn(f"100vh - {ui_views.OV_ABOVE_PANELS_PX + ui_views.OV_BANNER_PX}px", css)
+        self.assertIn("tr.r30", css)
+
+
 class TestRecentEvents(unittest.TestCase):
     def test_newest_first_and_limited(self):
         today = datetime.now().date().isoformat()
