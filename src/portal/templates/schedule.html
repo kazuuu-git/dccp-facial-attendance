@@ -67,7 +67,10 @@
       </form>
     </details>
   </div>
-  <div class="card mt-14">
+  <p class="muted small mt-14">In {{ used.year }}: {{ used.total_days }} day{{ "s" if used.total_days != 1 }} of approved leave
+    · emergency leave {{ used.emergency_times }} time{{ "s" if used.emergency_times != 1 }}{% if used.emergency_days %}
+    ({{ used.emergency_days }} day{{ "s" if used.emergency_days != 1 }}){% endif %}.</p>
+  <div class="card mt-8">
     {% for l in leave %}
     <div class="req">
       <div>

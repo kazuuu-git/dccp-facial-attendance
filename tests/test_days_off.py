@@ -52,6 +52,22 @@ class TestStorage(DbCase):
         with self.assertRaises(ValueError):
             self.off.add_holiday("25/12/2026", "Christmas")
 
+    def test_leave_used_per_year_counts_emergencies(self):
+        self.assertIn(do.EMERGENCY_LEAVE, do.LEAVE_TYPES)
+        for start, end, kind in (("2026-03-02", "2026-03-03", do.EMERGENCY_LEAVE),
+                                 ("2026-05-04", "2026-05-04", do.EMERGENCY_LEAVE),
+                                 ("2026-12-30", "2027-01-02", "Vacation leave")):
+            self.off.request_leave("E1", start, end, kind, reason="x", submitted_by="HR", approved_by="HR",
+                                   today=date(2026, 1, 1))
+        self.off.request_leave("E2", "2026-06-01", "2026-06-01", do.EMERGENCY_LEAVE, reason="x",
+                               submitted_by="Employee E2 (portal)", today=date(2026, 1, 1))  # still pending
+        used = self.off.leave_used(2026)
+        self.assertEqual(len(used), 1, "pending leave is not counted")
+        e1 = used[0]
+        self.assertEqual((e1["times"][do.EMERGENCY_LEAVE], e1["days"][do.EMERGENCY_LEAVE]), (2, 3))
+        self.assertEqual((e1["days"]["Vacation leave"], e1["total_days"]), (2, 5), "only the days inside 2026")
+        self.assertEqual(self.off.leave_used(2027)[0]["days"], {"Vacation leave": 2})
+
     def test_leave_request_and_decisions(self):
         today = date(2026, 12, 1)
         lid = self.off.request_leave("E1", "2026-12-07", "2026-12-09", "Sick leave", reason="Flu",

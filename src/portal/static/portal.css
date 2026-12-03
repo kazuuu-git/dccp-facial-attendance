@@ -220,6 +220,8 @@ details.request[open] summary { margin-bottom: 6px; }
 .req .when { color: var(--muted); font-size: .8rem; }
 .pill.status-PENDING { color: var(--late); background: var(--late-soft); }
 .pill.status-APPROVED { color: var(--ok); background: var(--ok-soft); }
+.policy-num { font-size: 1.6rem; font-weight: 700; line-height: 1.2; margin-bottom: 4px; }
+.policy-num.warn { color: var(--late); }
 .pill.status-REJECTED, .pill.status-DECLINED, .pill.status-CANCELLED { color: var(--absent); background: var(--absent-soft); }
 .rows .row { display: flex; justify-content: space-between; align-items: center; width: 100%;
   padding: 13px 0; border: 0; border-top: 1px solid var(--line); background: none; color: var(--ink); font: inherit;

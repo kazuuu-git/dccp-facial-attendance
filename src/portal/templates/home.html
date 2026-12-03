@@ -80,11 +80,31 @@
   <div class="section-title"><h2>{{ month_name }} so far</h2><a href="/attendance">Calendar</a></div>
   <div class="tiles">
     <div class="tile"><div class="num">{{ counts.on_time }}</div><div class="lbl"><span class="dot ok"></span>On time</div></div>
-    <div class="tile"><div class="num">{{ counts.late }}</div><div class="lbl"><span class="dot late"></span>Late</div></div>
+    <div class="tile"><div class="num">{{ counts.late }}</div><div class="lbl"><span class="dot late"></span>Late / early</div></div>
     <div class="tile"><div class="num">{{ counts.absent }}</div><div class="lbl"><span class="dot absent"></span>Absent</div></div>
     <div class="tile"><div class="num">{{ counts.no_out }}</div><div class="lbl"><span class="dot noout"></span>No out</div></div>
   </div>
 </section>
+
+{% if policy %}
+<section class="section">
+  <div class="section-title"><h2>Lates this month</h2></div>
+  <div class="card">
+    {% if policy.pending %}
+    <div class="policy-num warn">{{ policy.threshold }} of {{ policy.threshold }}</div>
+    <p class="small mt-0">You reached the limit in {{ policy.pending.month }}. HR will review it; the next step is
+      {{ policy.pending.step }}.</p>
+    {% else %}
+    <div class="policy-num {{ 'warn' if policy.lates >= policy.threshold - 1 and policy.lates }}">{{ policy.lates }} of {{ policy.threshold }}</div>
+    <p class="muted small mt-0">
+      {% if policy.lates %}Late on {{ policy.late_text }}. {% endif %}
+      {% if policy.lates == policy.threshold - 1 %}One more late this month leads to {{ policy.step }}.
+      {% else %}{{ policy.threshold }} lates in a month lead to {{ policy.step }}.{% endif %}
+      If a late was a scanner mistake, ask HR to fix that day on the <a href="/attendance">Attendance</a> page.</p>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
 
 {% if reminders %}
 <section class="section">

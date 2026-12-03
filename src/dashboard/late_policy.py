@@ -333,6 +333,32 @@ def evaluate(lates: Dict[str, List[date]], actions: List[dict], settings: dict, 
     return {"pending": pending, "watch": watch}
 
 
+STEP_FOR_EMPLOYEE = {MEMO: "a memo", SUSPENSION: "a suspension", EXTENDED_SUSPENSION: "an extended suspension"}
+
+
+def employee_status(lates: List[date], actions: List[dict], settings: dict, today: date) -> dict:
+    """
+    For the employee portal: lates counted this month (not covered by an
+    action yet), the limit, what reaching it means, and any offense already
+    waiting for HR (pending: {"month", "step"} or None).
+    """
+    emp = "_"
+    mine = [dict(a, employee_id=emp) for a in actions]
+    result = evaluate({emp: lates}, mine, settings, today)
+    pending = result["pending"][0] if result["pending"] else None
+    watch = result["watch"][0] if result["watch"] else None
+    since = _months_before(today, settings["reset_months"])
+    prior = sum(1 for a in actions if a["status"] == ACTIVE and a["step"] in COUNTED_STEPS
+                and since < a["through_date"] <= today)
+    return {
+        "lates": watch["lates"] if watch else 0,
+        "late_dates": watch["late_dates"] if watch else [],
+        "threshold": settings["threshold"],
+        "step": STEP_FOR_EMPLOYEE[next_step(prior)] if not pending else None,
+        "pending": {"month": pending["month"], "step": STEP_FOR_EMPLOYEE[pending["step"]]} if pending else None,
+    }
+
+
 def check(db: AttendanceDatabase, now: Optional[datetime] = None, settings: Optional[dict] = None) -> dict:
     """evaluate() on the database: everyone's lates from the policy's start date to now, with names."""
     now = now or datetime.now()

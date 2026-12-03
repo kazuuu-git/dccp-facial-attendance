@@ -21,7 +21,8 @@ from typing import Dict, List, Optional, Tuple
 from src.database.db_manager import SYSTEM_ACTOR, AttendanceDatabase
 
 PENDING, APPROVED, REJECTED, CANCELLED = "PENDING", "APPROVED", "REJECTED", "CANCELLED"
-LEAVE_TYPES = ("Vacation leave", "Sick leave", "Official business", "Other")
+EMERGENCY_LEAVE = "Emergency leave"
+LEAVE_TYPES = ("Vacation leave", "Sick leave", EMERGENCY_LEAVE, "Official business", "Other")
 MAX_LEAVE_DAYS = 60
 MAX_REASON_LENGTH = 300
 MAX_HOLIDAY_NAME_LENGTH = 80
@@ -219,6 +220,27 @@ class DaysOff:
         for r in rows:
             r["days"] = (_as_date(r["end_date"]) - _as_date(r["start_date"])).days + 1
         return rows
+
+    def leave_used(self, year: int, employee_id: Optional[str] = None) -> List[dict]:
+        """
+        Approved leave per employee in a calendar year (days inside that year):
+        employee_id, employee_name, days {leave type: days}, times {leave type:
+        requests}, total_days. Sorted by total days, most first.
+        """
+        first, last = date(year, 1, 1), date(year, 12, 31)
+        out: Dict[str, dict] = {}
+        for r in self.list_leave(status=APPROVED, employee_id=employee_id):
+            start, end = max(first, _as_date(r["start_date"])), min(last, _as_date(r["end_date"]))
+            if start > end:
+                continue
+            row = out.setdefault(r["employee_id"], {"employee_id": r["employee_id"],
+                                                    "employee_name": r.get("employee_name") or r["employee_id"],
+                                                    "days": {}, "times": {}, "total_days": 0})
+            days = (end - start).days + 1
+            row["days"][r["leave_type"]] = row["days"].get(r["leave_type"], 0) + days
+            row["times"][r["leave_type"]] = row["times"].get(r["leave_type"], 0) + 1
+            row["total_days"] += days
+        return sorted(out.values(), key=lambda x: (-x["total_days"], x["employee_id"]))
 
     # ----------------------------------------------------- for the analytics
 

@@ -211,7 +211,7 @@ async def home(request: Request):
     return _page(request, "home.html", tab="home", employee=data.employee, now=data.now,
                  greeting=_greeting(data.now), blocks=data.today_blocks(), counts=data.month_counts(),
                  off=data.day_off(data.today),
-                 reminders=data.reminders(), month_name=MONTHS[data.today.month - 1],
+                 reminders=data.reminders(), month_name=MONTHS[data.today.month - 1], policy=data.late_policy(),
                  notices=data.notifications(),
                  welcome=request.query_params.get("welcome") == "1")
 
@@ -329,7 +329,7 @@ async def schedule(request: Request):
     data = _data(request, emp_id)
     return _page(request, "schedule.html", tab="schedule", employee=data.employee, week=data.week(),
                  source=data.schedule_source(), leave=data.leave(), holidays=data.upcoming_holidays(),
-                 leave_types=LEAVE_TYPES, form=form_values, message=message, error=error,
+                 leave_types=LEAVE_TYPES, form=form_values, message=message, error=error, used=data.leave_used(),
                  min_date=(data.today - timedelta(days=30)).isoformat())
 
 

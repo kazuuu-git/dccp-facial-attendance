@@ -20,7 +20,7 @@ from src.database.db_manager import (
     AttendanceDatabase,
 )
 from src.database import corrections, portal_accounts, scanner_status, schedule_rules, snapshots
-from src.database.days_off import LEAVE_TYPES, DaysOff, ph_regular_holidays
+from src.database.days_off import EMERGENCY_LEAVE, LEAVE_TYPES, DaysOff, ph_regular_holidays
 from src.liveness.anti_spoof import PassiveLivenessEngine
 from src.recognition.matcher import FaceRecognitionEngine
 
@@ -2328,6 +2328,27 @@ def _clean_error(e):
     return str(e).strip("'\"")
 
 
+def _render_leave_used(days_off, today):
+    """Approved leave per employee in a year: days by type, and how many times they took emergency leave."""
+    year = st.selectbox("Year", [today.year, today.year - 1, today.year - 2], key="leave_used_year")
+    used = days_off.leave_used(year)
+    if not used:
+        st.info(f"No approved leave in {year}.")
+        return
+    rows = []
+    for u in used:
+        row = {"Employee ID": u["employee_id"], "Name": u["employee_name"],
+               "Emergency (times)": u["times"].get(EMERGENCY_LEAVE, 0)}
+        for kind in LEAVE_TYPES:
+            row[kind] = u["days"].get(kind, 0)
+        row["Total days"] = u["total_days"]
+        rows.append(row)
+    table = pd.DataFrame(rows)
+    unused = [k for k in LEAVE_TYPES if not table[k].any()]
+    st.dataframe(table.drop(columns=unused), hide_index=True, width="stretch")
+    st.caption("Days are calendar days of approved leave inside the year. Leave types nobody used are hidden.")
+
+
 def render_leave_view():
     inject_custom_css()
     _header(
@@ -2344,17 +2365,24 @@ def render_leave_view():
                       and r["start_date"] <= today.isoformat() <= r["end_date"]}
     holidays_this_year = days_off.list_holidays(f"{today.year}-01-01", f"{today.year}-12-31")
 
-    m1, m2, m3 = st.columns(3)
+    used = days_off.leave_used(today.year)
+    emergencies = sum(u["times"].get(EMERGENCY_LEAVE, 0) for u in used)
+    m1, m2, m3, m4 = st.columns(4)
     with m1:
         st.metric("Pending requests", len(pending), border=True)
     with m2:
         st.metric("On leave today", len(on_leave_today), border=True)
     with m3:
+        st.metric(f"Emergency leave in {today.year}", emergencies, border=True,
+                  help="Approved emergency leave requests this year (see Used this year).")
+    with m4:
         st.metric(f"Holidays in {today.year}", len(holidays_this_year), border=True)
     st.caption("Holidays and approved leave are left out of attendance: they never show as Absent and do not "
                "lower anyone's attendance or on-time percentage.")
 
-    tab_leave, tab_holidays = st.tabs(["Leave", "Holidays"])
+    tab_leave, tab_used, tab_holidays = st.tabs(["Leave", f"Used in {today.year}", "Holidays"])
+    with tab_used:
+        _render_leave_used(days_off, today)
     with tab_leave:
         _section("Pending requests", first=True)
         if not pending:

@@ -86,6 +86,14 @@ class TestRule(unittest.TestCase):
         self.assertEqual(lp.late_days(comp), {"E1": [NOV[0]]})
         self.assertEqual(lp.late_days(pd.DataFrame()), {})
 
+    def test_employee_status_for_the_portal(self):
+        s = lp.employee_status(NOV[:2], [], SETTINGS, TODAY)
+        self.assertEqual((s["lates"], s["threshold"], s["step"], s["pending"]), (2, 3, "a memo", None))
+        s = lp.employee_status([], [action(lp.MEMO, date(2026, 10, 30))], SETTINGS, TODAY)
+        self.assertEqual((s["lates"], s["step"]), (0, "a suspension"), "after a memo the next step is a suspension")
+        s = lp.employee_status(NOV[:3], [], SETTINGS, TODAY)
+        self.assertEqual(s["pending"], {"month": "November 2026", "step": "a memo"})
+
     def test_wording(self):
         self.assertEqual(lp.date_list([date(2026, 11, 3)]), "Nov 3")
         self.assertEqual(lp.date_list(NOV[:3]), "Nov 3, 10 and 17")
@@ -240,6 +248,7 @@ class TestPortal(PortalPagesCase):
         self.assertIn('class="suspended', page, "the calendar day is marked")
         _, _, page = browser.get("/home")
         self.assertIn("Suspension:", page, "the notice is in Updates")
+        self.assertIn("Lates this month", page)
         if day == today:
             self.assertIn("You are suspended today (suspension)", page)
 

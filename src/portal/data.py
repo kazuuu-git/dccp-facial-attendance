@@ -136,6 +136,18 @@ class EmployeeData:
             "no_out": counts.get(analytics.DAY_NO_TIME_OUT, 0),
         }
 
+    def late_policy(self) -> Optional[dict]:
+        """This month's lates against the lateness policy (late_policy.employee_status), or None before it starts."""
+        from src.dashboard import late_policy as lp
+        settings = lp.get_settings(self.db, self.today)
+        start = max(settings["effective_from"], self.today - timedelta(days=366))
+        if start > self.today or self.employees.empty:
+            return None
+        lates = lp.late_days(self.compliance(start, self.today)).get(self.employee_id, [])
+        status = lp.employee_status(lates, lp.list_actions(self.db, self.employee_id), settings, self.today)
+        status["late_text"] = lp.date_list(status["late_dates"]) if status["late_dates"] else ""
+        return status
+
     def notifications(self) -> List[dict]:
         """Unread messages about HR's decisions on this employee's requests, newest first."""
         return self.db.list_notifications(self.employee_id)
@@ -224,6 +236,15 @@ class EmployeeData:
     # ----------------------------------------------------------- profile
     def leave(self) -> List[dict]:
         return DaysOff(self.db).list_leave(employee_id=self.employee_id)
+
+    def leave_used(self) -> dict:
+        """This year's approved leave: {"year", "total_days", "emergency_times", "emergency_days"}."""
+        from src.database.days_off import EMERGENCY_LEAVE
+        mine = DaysOff(self.db).leave_used(self.today.year, employee_id=self.employee_id)
+        u = mine[0] if mine else {"days": {}, "times": {}, "total_days": 0}
+        return {"year": self.today.year, "total_days": u["total_days"],
+                "emergency_times": u["times"].get(EMERGENCY_LEAVE, 0),
+                "emergency_days": u["days"].get(EMERGENCY_LEAVE, 0)}
 
     def upcoming_holidays(self, days: int = 60) -> List[dict]:
         return DaysOff(self.db).list_holidays(self.today, self.today + timedelta(days=days))
