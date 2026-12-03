@@ -125,6 +125,10 @@ def main():
                 "func": ui_views.render_tickets_view,
                 "icon": ":material/confirmation_number:"
             },
+            "Attendance Corrections": {
+                "func": ui_views.render_corrections_view,
+                "icon": ":material/edit_calendar:"
+            },
         },
         "Personnel": {
             "Manage Personnel": {
@@ -183,9 +187,11 @@ def main():
     open_alerts = sum(not a["acknowledged"] for a in db.find_security_alerts())
     pending_leave = len(DaysOff(db).list_leave(status="PENDING"))
     pending_policy = len(ui_views.policy_check(db)["pending"])
+    pending_fixes = len(ui_views.corrections.list_corrections(db, status="PENDING"))
     badges = {"Tickets": f" ({pending_tickets})" if pending_tickets else "",
               "Leave & Holidays": f" ({pending_leave})" if pending_leave else "",
               "Late Policy": f" ({pending_policy})" if pending_policy else "",
+              "Attendance Corrections": f" ({pending_fixes})" if pending_fixes else "",
               "Overview": f" (⚠ {open_alerts})" if open_alerts else ""}
 
     # 2. Apply the 'icon' parameter directly to the buttons

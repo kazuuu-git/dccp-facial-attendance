@@ -23,7 +23,9 @@ WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 DAILY_COLUMNS = ["date", "employee_id", "full_name", "category", "first_in", "last_out", "hours"]
 
 
-SESSION_COLUMNS = ["date", "employee_id", "full_name", "category", "in_dt", "out_dt", "hours"]
+SESSION_COLUMNS = ["date", "employee_id", "full_name", "category", "in_dt", "out_dt", "hours",
+                   "manual_in", "manual_out", "log_id"]
+MANUAL_MARK = "*"  # after a DTR time HR entered by hand (attendance correction)
 
 
 def sessions_from_logs(logs: pd.DataFrame) -> pd.DataFrame:
@@ -42,6 +44,10 @@ def sessions_from_logs(logs: pd.DataFrame) -> pd.DataFrame:
     df["hours"] = (df["out_dt"] - df["in_dt"]).dt.total_seconds() / 3600.0
     df.loc[df["hours"] < 0, "hours"] = float("nan")
     df["date"] = pd.to_datetime(df["date"]).dt.date
+    for flag, column in (("manual_in", "time_in_manual"), ("manual_out", "time_out_manual")):
+        df[flag] = df[column].fillna(0).astype(int).astype(bool) if column in df.columns else False
+    if "log_id" not in df.columns:
+        df["log_id"] = None
     return df[SESSION_COLUMNS].sort_values(["employee_id", "in_dt"]).reset_index(drop=True)
 
 
@@ -316,7 +322,8 @@ def daily_time_record(sessions: pd.DataFrame, compliance: pd.DataFrame, employee
     """
     Monthly Daily Time Record: for each day of the month,
     AM arrival/departure, PM arrival/departure, and undertime (tardiness plus
-    early departure, from the schedule) in hours and minutes. A holiday or
+    early departure, from the schedule) in hours and minutes. Times HR entered
+    by hand (attendance corrections) end with MANUAL_MARK. A holiday or
     leave day with no scans says so in the AM Arrival column, as on a paper DTR.
     """
     first = date(year, month, 1)
@@ -324,8 +331,10 @@ def daily_time_record(sessions: pd.DataFrame, compliance: pd.DataFrame, employee
     emp_sessions = sessions[sessions["employee_id"] == employee_id] if not sessions.empty else sessions
     emp_comp = compliance[compliance["employee_id"] == employee_id] if not compliance.empty else compliance
 
-    def fmt(ts):
-        return "" if ts is None or pd.isna(ts) else ts.strftime("%I:%M")
+    def fmt(ts, manual=False):
+        if ts is None or pd.isna(ts):
+            return ""
+        return ts.strftime("%I:%M") + (MANUAL_MARK if manual else "")
 
     rows = []
     day = first
@@ -343,12 +352,12 @@ def daily_time_record(sessions: pd.DataFrame, compliance: pd.DataFrame, employee
         rows.append({
             "Day": day.day,
             "Weekday": WEEKDAYS[day.weekday()],
-            "AM Arrival": fmt(am_s["in_dt"]) if am_s is not None else (
+            "AM Arrival": fmt(am_s["in_dt"], am_s["manual_in"]) if am_s is not None else (
                 off[1].upper() if off and off[0] == KIND_HOLIDAY and pm_s is None else
                 off[0].upper() if off and pm_s is None else ""),
-            "AM Departure": fmt(am_s["out_dt"]) if am_s is not None else "",
-            "PM Arrival": fmt(pm_s["in_dt"]) if pm_s is not None else "",
-            "PM Departure": fmt(pm_s["out_dt"]) if pm_s is not None else "",
+            "AM Departure": fmt(am_s["out_dt"], am_s["manual_out"]) if am_s is not None else "",
+            "PM Arrival": fmt(pm_s["in_dt"], pm_s["manual_in"]) if pm_s is not None else "",
+            "PM Departure": fmt(pm_s["out_dt"], pm_s["manual_out"]) if pm_s is not None else "",
             "Undertime Hours": int(minutes // 60) if minutes else "",
             "Undertime Minutes": int(round(minutes % 60)) if minutes else "",
         })

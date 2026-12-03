@@ -201,7 +201,14 @@ class AttendanceDatabase:
             )
             # last_event_at: local time of the row's most recent event (time-in,
             # time-out or block). Used to list the newest activity first.
-            self._add_missing_columns(cursor, "logs", {"last_event_at": "TEXT"})
+            # Attendance corrections (src/database/corrections.py): which times HR
+            # entered by hand, and the correction that did it.
+            self._add_missing_columns(cursor, "logs", {
+                "last_event_at": "TEXT",
+                "time_in_manual": "INTEGER NOT NULL DEFAULT 0",
+                "time_out_manual": "INTEGER NOT NULL DEFAULT 0",
+                "correction_id": "INTEGER",
+            })
             cursor.execute(
                 "UPDATE logs SET last_event_at = datetime(created_at, 'localtime') "
                 "WHERE last_event_at IS NULL AND created_at IS NOT NULL;"
@@ -440,6 +447,33 @@ class AttendanceDatabase:
             )
             cursor.execute(
                 "CREATE INDEX IF NOT EXISTS idx_disciplinary_employee ON disciplinary_actions(employee_id, status);"
+            )
+
+            # Attendance corrections: a missed scan or a wrong/missing time-out,
+            # asked for by the employee in the portal or entered by HR.
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS attendance_corrections (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    employee_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    day TEXT NOT NULL,
+                    log_id INTEGER,
+                    time_in TEXT,
+                    time_out TEXT,
+                    old_time_out TEXT,
+                    reason TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'PENDING',
+                    requested_by TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    decided_by TEXT,
+                    decided_at TEXT,
+                    decision_note TEXT
+                );
+                """
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_corrections_emp ON attendance_corrections(employee_id, status);"
             )
 
     # ---------------------------------------------------------- notifications
@@ -1220,6 +1254,7 @@ class AttendanceDatabase:
             if clear_logs:
                 counts["logs_removed"] = cursor.execute("SELECT COUNT(*) FROM logs;").fetchone()[0]
                 cursor.execute("DELETE FROM logs;")
+                cursor.execute("DELETE FROM attendance_corrections;")
                 snapshot_files = [r[0] for r in cursor.execute("SELECT file_name FROM snapshots;")]
                 counts["snapshots_removed"] = len(snapshot_files)
                 cursor.execute("DELETE FROM snapshots;")
@@ -1233,6 +1268,7 @@ class AttendanceDatabase:
                 cursor.execute("DELETE FROM tickets;")
                 cursor.execute("DELETE FROM leave_requests;")
                 cursor.execute("DELETE FROM disciplinary_actions;")
+                cursor.execute("DELETE FROM attendance_corrections;")
                 cursor.execute("DELETE FROM notifications;")
                 cursor.execute("DELETE FROM schedule_blocks WHERE owner_type = ?;", (schedule_rules.OWNER_EMPLOYEE,))
                 print("[DB] Cleared all enrolled employee profiles.")

@@ -19,7 +19,7 @@ from src.database.db_manager import (
     TICKET_REJECTED,
     AttendanceDatabase,
 )
-from src.database import portal_accounts, scanner_status, schedule_rules, snapshots
+from src.database import corrections, portal_accounts, scanner_status, schedule_rules, snapshots
 from src.database.days_off import LEAVE_TYPES, DaysOff, ph_regular_holidays
 from src.liveness.anti_spoof import PassiveLivenessEngine
 from src.recognition.matcher import FaceRecognitionEngine
@@ -180,7 +180,8 @@ STATUS_PASSED = "Passed"
 STATUS_BLOCKED = "Blocked (liveness check did not pass)"
 STATUS_FILTER_OPTIONS = [STATUS_ALL, STATUS_PASSED, STATUS_BLOCKED]
 
-LOG_DISPLAY_COLUMNS = ["date", "time_in", "time_out", "employee_id", "full_name", "category", "spoof_status"]
+LOG_DISPLAY_COLUMNS = ["date", "time_in", "time_out", "employee_id", "full_name", "category", "spoof_status",
+                       "entry"]
 LOG_COLUMN_LABELS = {
     "date": "Date",
     "time_in": "Time In",
@@ -189,6 +190,7 @@ LOG_COLUMN_LABELS = {
     "full_name": "Name",
     "category": "Category",
     "spoof_status": "Status",
+    "entry": "Recorded by",  # the scanner, or HR through an attendance correction
 }
 
 METRIC_HELP_ENTRIES = (
@@ -459,7 +461,7 @@ REQUEST_CHECK_SECONDS = 15
 
 
 def pending_requests(db):
-    """Pending tickets, leave requests and late-policy offenses for HR: {key: message}."""
+    """Pending tickets, leave, attendance corrections and late-policy offenses for HR: {key: message}."""
     out = {}
     for t in reversed(db.list_tickets(status="PENDING")):
         who = t.get("employee_name") or t["employee_id"]
@@ -468,6 +470,9 @@ def pending_requests(db):
         who = r.get("employee_name") or r["employee_id"]
         out[f"leave-{r['id']}"] = (f"New leave request from {who}: {r['leave_type'].lower()}, "
                                    f"{r['start_date']} to {r['end_date']}.")
+    for c in reversed(corrections.list_corrections(db, status=corrections.PENDING)):
+        who = c.get("employee_name") or c["employee_id"]
+        out[f"correction-{c['id']}"] = f"Attendance correction #{c['id']} from {who}: {corrections.describe(c)}."
     for p in policy_check(db)["pending"]:
         out[f"policy-{p['employee_id']}-{p['late_dates'][-1]}"] = (
             f"Late policy: {p['full_name']} was late {len(p['late_dates'])} times in {p['month']}. "
@@ -486,7 +491,7 @@ def watch_requests():
     st.session_state["seen_requests"] = set(current)
     if seen is None:
         if current:
-            st.toast(f"{len(current)} item(s) waiting for HR. See Tickets, Leave & Holidays and Late Policy.",
+            st.toast(f"{len(current)} item(s) waiting for HR. See the HR queue on the Overview.",
                      icon=":material/notifications:", duration="long")
         return
     for key, message in current.items():
@@ -713,7 +718,8 @@ def _render_overview():
     pending = pending_requests(db)
     tickets = sum(k.startswith("ticket-") for k in pending)
     leave = sum(k.startswith("leave-") for k in pending)
-    policy = len(pending) - tickets - leave
+    fixes = sum(k.startswith("correction-") for k in pending)
+    policy = len(pending) - tickets - leave - fixes
 
     banners = _render_scanner_problems(scanners, someone_expected_now=not not_in.empty or bool(status["present"]))
     if status["holiday"]:
@@ -736,10 +742,10 @@ def _render_overview():
          "Arrived after the grace period for at least one block today."),
         ("Blocked", blocked_today, None, "off", "Blocked attempts at the scanner today."),
         ("HR queue", len(pending),
-         " · ".join(f"{n} {what}" for n, what in ((tickets, "ticket"), (leave, "leave"), (policy, "late"))
+         " · ".join(f"{n} {what}" for n, what in ((tickets, "ticket"), (leave, "leave"), (fixes, "fix"),
+                                                     (policy, "late"))
                     if n) or None, "off",
-         "Waiting for HR: tickets, leave requests and late-policy offenses (Tickets, Leave & Holidays and "
-         "Late Policy in the sidebar)."),
+         "Waiting for HR: tickets, leave requests, attendance corrections and late-policy offenses."),
     ]
     tile_row = st.container(key="overview_tiles")
     for col, (label, value, delta, delta_color, help_text) in zip(tile_row.columns(len(tiles)), tiles):
@@ -1631,8 +1637,13 @@ def render_dtr_view():
 
     _section("Daily Time Record")
     st.caption(f"Total undertime this month: {int(total_minutes // 60)} h {int(round(total_minutes % 60))} min. "
-               "AM = sessions starting before 12:00 noon; PM = from 12:00 noon. Times are 12-hour.")
+               "AM = sessions starting before 12:00 noon; PM = from 12:00 noon. Times are 12-hour. "
+               f"{analytics.MANUAL_MARK} = entered by HR (attendance correction).")
     st.dataframe(dtr, hide_index=True, use_container_width=True)
+    if st.button("Fix a missed scan or time-out", icon=":material/edit_calendar:", key="dtr_fix"):
+        st.session_state["fix_employee"] = f"{emp_id} — {emp['full_name']}"
+        st.session_state.current_view = "Attendance Corrections"
+        st.rerun()
     emp_name = emp_row.iloc[0]["full_name"] if not emp_row.empty else emp_id
     _locked_downloads(dtr, f"DTR_{emp_id}_{year}-{month:02d}", f"Daily Time Record – {month_name} {year}",
                       f"{emp_name} ({emp_id})", key="dtr_download")
@@ -2666,3 +2677,143 @@ def render_late_policy_view():
                 st.rerun()
             except ValueError as e:
                 st.error(_clean_error(e))
+
+
+# --------------------------------------------------- attendance corrections
+
+CORRECTION_TABLE_COLUMNS = ["#", "Asked", "Employee ID", "Name", "Change", "Reason", "Asked by", "Status",
+                            "Decided by", "Note"]
+
+
+def _scan_line(s):
+    """'In 7:25 AM · no time-out' for one session row from corrections.sessions_on()."""
+    out = "no time-out" if s["time_out"] == "--" else f"out {corrections.short_time(s['time_out'])}"
+    marks = " (HR)" if s["time_in_manual"] or s["time_out_manual"] else ""
+    return f"In {corrections.short_time(s['time_in'])} · {out}{marks}"
+
+
+def _day_scans_caption(db, emp_id, day):
+    scans = corrections.sessions_on(db, emp_id, day)
+    st.caption("Scans that day: " + ("; ".join(_scan_line(s) for s in scans) if scans else "none"))
+    return scans
+
+
+def _render_correction_request(db, c):
+    cid = c["id"]
+    kind = corrections.KIND_LABELS[c["kind"]]
+    st.markdown(f"**#{cid}** · {md_escape(c['employee_id'])} — {md_escape(c.get('employee_name') or 'Unknown')}  \n"
+                f"{kind}: {md_escape(corrections.describe(c))} · asked {md_escape(c['created_at'][:16])}")
+    st.caption(f"Reason: {md_escape(c['reason'])}")
+    _day_scans_caption(db, c["employee_id"], c["day"])
+    note = st.text_input("Decision note (optional)", key=f"fix_note_{cid}", max_chars=corrections.MAX_REASON_LENGTH)
+    col_ok, col_no = st.columns(2)
+    approve = col_ok.button("Approve", key=f"fix_approve_{cid}", type="primary", width="stretch")
+    decline = col_no.button("Decline", key=f"fix_decline_{cid}", width="stretch")
+    try:
+        if approve:
+            corrections.approve_correction(db, cid, actor=DASHBOARD_ACTOR, note=note)
+            policy_check(db, fresh=True)
+            st.session_state["fix_flash"] = f"Correction #{cid} applied. The employee was notified."
+            st.rerun()
+        elif decline:
+            corrections.decline_correction(db, cid, actor=DASHBOARD_ACTOR, note=note)
+            st.session_state["fix_flash"] = f"Correction #{cid} declined. The employee was notified."
+            st.rerun()
+    except ValueError as e:
+        st.error(f"#{cid}: {_clean_error(e)}")
+
+
+def _render_fix_form(db, employees, today):
+    choices = _employee_choices(employees)
+    wanted = st.session_state.pop("fix_employee", None)
+    if wanted in choices:
+        st.session_state["fix_pick"] = wanted
+    c_emp, c_day = st.columns([2, 1])
+    emp_choice = c_emp.selectbox("Employee", choices, key="fix_pick")
+    day = c_day.date_input("Day", value=today, max_value=today, key="fix_day")
+    emp_id = _choice_id(emp_choice)
+    scans = _day_scans_caption(db, emp_id, day)
+    options = ["Add a missed scan"] + (["Set the time-out of a scan"] if scans else [])
+    action = st.radio("What to fix", options, horizontal=True, key="fix_action",
+                      index=1 if any(s["time_out"] == "--" for s in scans) else 0)
+    log_id, t_in, t_out = None, None, None
+    if action == options[0]:
+        c_in, c_out, c_has = st.columns([1, 1, 1], vertical_alignment="bottom")
+        t_in = c_in.time_input("Time-in", value=None, step=60, key="fix_in")
+        has_out = c_has.checkbox("Also a time-out", value=True, key="fix_has_out")
+        t_out = c_out.time_input("Time-out", value=None, step=60, key="fix_out", disabled=not has_out)
+        if not has_out:
+            t_out = None
+        kind = corrections.ADD_SESSION
+    else:
+        c_scan, c_out = st.columns([2, 1])
+        labels = {_scan_line(s): s["id"] for s in scans}
+        log_id = labels[c_scan.selectbox("Scan", list(labels), key="fix_scan")]
+        t_out = c_out.time_input("Time-out", value=None, step=60, key="fix_new_out")
+        kind = corrections.TIME_OUT
+    reason = st.text_input("Reason (shown to the employee and kept in the audit log)",
+                           max_chars=corrections.MAX_REASON_LENGTH, key="fix_reason",
+                           placeholder="For example: scanner was off 7-9 AM (power outage)")
+    if st.button("Apply correction", type="primary", key="fix_apply"):
+        try:
+            cid = corrections.request_correction(db, emp_id, kind, day, reason, requested_by=DASHBOARD_ACTOR,
+                                                 time_in=t_in, time_out=t_out, log_id=log_id, apply_now=True)
+            policy_check(db, fresh=True)
+            for k in ("fix_reason", "fix_in", "fix_out", "fix_new_out"):
+                st.session_state.pop(k, None)
+            st.session_state["fix_flash"] = (f"Correction #{cid} applied for {emp_id}. The DTR now uses it "
+                                             f"(marked {analytics.MANUAL_MARK}) and the employee was notified.")
+            st.rerun()
+        except ValueError as e:
+            st.error(_clean_error(e))
+
+
+def render_corrections_view():
+    inject_custom_css()
+    _header(
+        "Attendance Corrections",
+        "Missed scans and wrong or missing time-outs: employees ask in the portal, HR approves or fixes them here.",
+        group="Monitoring",
+    )
+    _show_flash("fix_flash")
+    db = AttendanceDatabase()
+    today = datetime.now().date()
+    every = corrections.list_corrections(db)
+    pending = [c for c in every if c["status"] == corrections.PENDING]
+    month = today.strftime("%Y-%m")
+    applied = [c for c in every if c["status"] == corrections.APPROVED and (c["decided_at"] or "")[:7] == month]
+
+    m = st.columns(3)
+    m[0].metric("Waiting for HR", len(pending), border=True)
+    m[1].metric("Applied this month", len(applied), border=True)
+    m[2].metric("Declined this month", sum(c["status"] == corrections.DECLINED and (c["decided_at"] or "")[:7] == month
+                                           for c in every), border=True)
+    st.caption(f"Corrected times count in the DTR, analytics, exports and the late policy, and are marked "
+               f"{analytics.MANUAL_MARK} on the DTR. The original scan is kept in the audit log. Recorded memos or "
+               "suspensions are not changed automatically; withdraw them on Late Policy if a correction removes a late.")
+
+    tab_requests, tab_fix, tab_history = st.tabs([f"Requests ({len(pending)})", "Fix a record", "History"])
+    with tab_requests:
+        if not pending:
+            st.info("No correction requests waiting.")
+        for i, c in enumerate(reversed(pending)):  # oldest first
+            if i % 2 == 0:
+                row = st.columns(2)
+            with row[i % 2], st.container(border=True):
+                _render_correction_request(db, c)
+    with tab_fix:
+        employees = db.list_employees()
+        if not employees:
+            st.info("No employees are enrolled yet.")
+        else:
+            _render_fix_form(db, employees, today)
+    with tab_history:
+        if not every:
+            st.info("No corrections yet.")
+        else:
+            table = pd.DataFrame([[c["id"], c["created_at"][:16], c["employee_id"], c.get("employee_name") or "",
+                                   f"{corrections.KIND_LABELS[c['kind']]}: {corrections.describe(c)}", c["reason"],
+                                   c["requested_by"], c["status"].capitalize(), c["decided_by"] or "",
+                                   c["decision_note"] or ""] for c in every], columns=CORRECTION_TABLE_COLUMNS)
+            empty = [col for col in ("Decided by", "Note") if table[col].astype(str).str.strip().eq("").all()]
+            st.dataframe(table.drop(columns=empty), hide_index=True, width="stretch")

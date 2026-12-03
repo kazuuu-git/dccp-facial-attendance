@@ -13,11 +13,12 @@ from typing import Dict, List, Optional
 import pandas as pd
 
 from src.dashboard import analytics
-from src.database import schedule_rules
+from src.database import corrections, schedule_rules
 from src.database.days_off import DaysOff, day_off
 from src.database.db_manager import AttendanceDatabase
 
-LOG_COLUMNS = ["employee_id", "full_name", "category", "date", "time_in", "time_out", "spoof_status"]
+LOG_COLUMNS = ["employee_id", "full_name", "category", "date", "time_in", "time_out", "spoof_status", "log_id",
+               "time_in_manual", "time_out_manual"]
 MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
           "October", "November", "December"]
 
@@ -47,7 +48,7 @@ class EmployeeData:
             self.employee = dict(row) if row else None
             logs = conn.execute(
                 "SELECT l.employee_id, e.full_name, COALESCE(e.category, '') AS category, l.date, l.time_in, "
-                "l.time_out, l.spoof_status FROM logs l JOIN employees e ON e.employee_id = l.employee_id "
+                "l.time_out, l.spoof_status, l.id AS log_id, l.time_in_manual, l.time_out_manual FROM logs l JOIN employees e ON e.employee_id = l.employee_id "
                 "WHERE l.employee_id = ? AND l.spoof_status = 'Passed' ORDER BY l.date, l.id;",
                 (employee_id,),
             ).fetchall()
@@ -176,8 +177,10 @@ class EmployeeData:
         return {
             "off": self.day_off(day),
             "blocks": blocks,
-            "scans": [{"in": t12(s["in_dt"]), "out": t12(s["out_dt"]) if pd.notna(s["out_dt"]) else None}
+            "scans": [{"in": t12(s["in_dt"]), "out": t12(s["out_dt"]) if pd.notna(s["out_dt"]) else None,
+                       "log_id": int(s["log_id"]), "manual": bool(s["manual_in"] or s["manual_out"])}
                       for _, s in self.sessions_on(day).iterrows()],
+            "can_fix": self.today - timedelta(days=corrections.EMPLOYEE_MAX_DAYS_BACK) <= day <= self.today,
         }
 
     def recent_logs(self, days: int = 14) -> List[dict]:
@@ -188,7 +191,8 @@ class EmployeeData:
         out = []
         for day, group in sorted(recent.groupby("date"), key=lambda g: g[0], reverse=True):
             out.append({"date": day, "scans": [
-                {"in": t12(s["in_dt"]), "out": t12(s["out_dt"]) if pd.notna(s["out_dt"]) else None}
+                {"in": t12(s["in_dt"]), "out": t12(s["out_dt"]) if pd.notna(s["out_dt"]) else None,
+                 "manual": bool(s["manual_in"] or s["manual_out"])}
                 for _, s in group.sort_values("in_dt").iterrows()]})
         return out
 
@@ -223,6 +227,12 @@ class EmployeeData:
 
     def upcoming_holidays(self, days: int = 60) -> List[dict]:
         return DaysOff(self.db).list_holidays(self.today, self.today + timedelta(days=days))
+
+    def corrections(self, limit: int = 10) -> List[dict]:
+        rows = corrections.list_corrections(self.db, employee_id=self.employee_id)[:limit]
+        for r in rows:
+            r["text"] = f"{corrections.KIND_LABELS[r['kind']]}: {corrections.describe(r)}"
+        return rows
 
     def tickets(self) -> List[dict]:
         return [t for t in self.db.list_tickets() if t["employee_id"] == self.employee_id]

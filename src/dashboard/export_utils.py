@@ -46,6 +46,14 @@ def fetch_attendance_logs(db_path=None):
             l.time_in,
             l.time_out,
             l.spoof_status,
+            l.id AS log_id,
+            l.time_in_manual,
+            l.time_out_manual,
+            CASE
+                WHEN l.time_in_manual = 1 THEN 'HR: added'
+                WHEN l.time_out_manual = 1 THEN 'HR: time-out fixed'
+                ELSE 'Scanner'
+            END AS entry,
             COALESCE(l.last_event_at, datetime(l.created_at, 'localtime')) AS last_activity
         FROM logs l
         LEFT JOIN employees e ON l.employee_id = e.employee_id

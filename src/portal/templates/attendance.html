@@ -59,7 +59,7 @@
     <div class="day-off"><span class="pill {{ {'Holiday': 'holiday', 'Suspended': 'suspended'}.get(detail.off[0], 'leave') }}">{{ detail.off[0] }}</span>
       <span>{{ detail.off[1] }}</span></div>
     {% for s in detail.scans %}
-    <div class="scan mt-8"><span>In {{ s["in"] }}</span><span class="{{ '' if s.out else 'out-missing' }}">{{ ("Out " ~ s.out) if s.out else "No time-out" }}</span></div>
+    <div class="scan mt-8"><span>In {{ s["in"] }}</span><span class="{{ '' if s.out else 'out-missing' }}">{{ ("Out " ~ s.out) if s.out else "No time-out" }}{{ " · fixed by HR" if s.manual }}</span></div>
     {% endfor %}
     <p class="muted small mt-8">Not counted as absent.</p>
     {% elif detail.blocks %}
@@ -77,12 +77,71 @@
     </ul>
     {% elif detail.scans %}
       {% for s in detail.scans %}
-      <div class="scan"><span>In {{ s["in"] }}</span><span class="{{ '' if s.out else 'out-missing' }}">{{ ("Out " ~ s.out) if s.out else "No time-out" }}</span></div>
+      <div class="scan"><span>In {{ s["in"] }}</span><span class="{{ '' if s.out else 'out-missing' }}">{{ ("Out " ~ s.out) if s.out else "No time-out" }}{{ " · fixed by HR" if s.manual }}</span></div>
       {% endfor %}
       <p class="muted small mt-8">No class or work block was scheduled this day.</p>
     {% else %}
       <div class="empty">{{ "Nothing finished yet today." if selected == today else "No classes or scans this day." }}</div>
     {% endif %}
+  </div>
+  {% if message %}<div class="alert ok mt-14" role="status">{{ message }}</div>{% endif %}
+  {% if error %}<div class="alert error mt-14" role="alert">{{ error }}</div>{% endif %}
+  {% if detail.can_fix %}
+  <div class="card mt-14">
+    <details class="request" {{ "open" if error }}>
+      <summary>Something wrong with this day? Ask HR to fix it</summary>
+      <p class="muted small mt-0">For a missed scan (the scanner was off, or it could not read your face) or a
+        missing or wrong time-out. HR checks it before your record changes.</p>
+      <form method="post" action="/attendance">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="day" value="{{ selected.isoformat() }}">
+        <label for="what">What happened</label>
+        <select id="what" name="what" required>
+          {% for s in detail.scans %}
+          <option value="{{ s.log_id }}" {{ "selected" if fix_form.what == s.log_id|string or (not fix_form.what and not s.out) }}>
+            {{ "I forgot to time out after my " ~ s["in"] ~ " time-in" if not s.out else "My time-out after the " ~ s["in"] ~ " time-in is wrong" }}</option>
+          {% endfor %}
+          <option value="add" {{ "selected" if fix_form.what == "add" or (not fix_form.what and not detail.scans) }}>I was here but was not scanned</option>
+        </select>
+        <div class="dates">
+          <div><label for="time_in">Time-in <span class="muted small">(missed scan only)</span></label>
+            <input id="time_in" name="time_in" type="time" value="{{ fix_form.time_in or '' }}"></div>
+          <div><label for="time_out">Time-out</label>
+            <input id="time_out" name="time_out" type="time" value="{{ fix_form.time_out or '' }}"></div>
+        </div>
+        <label for="fix_reason">Reason</label>
+        <textarea id="fix_reason" name="reason" required maxlength="300" placeholder="For example: the scanner was off when I arrived">{{ fix_form.reason or "" }}</textarea>
+        <button type="submit" class="btn">Send to HR</button>
+      </form>
+    </details>
+  </div>
+  {% endif %}
+</section>
+{% elif message or error %}
+<section class="section first-on-wide">
+  {% if message %}<div class="alert ok" role="status">{{ message }}</div>{% endif %}
+  {% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
+</section>
+{% endif %}
+{% if fixes %}
+<section class="section" id="fixes">
+  <div class="section-title"><h2>My correction requests</h2></div>
+  <div class="card">
+    {% for c in fixes %}
+    <div class="req">
+      <div>
+        <div class="what">#{{ c.id }} · {{ c.text }}</div>
+        <div class="when">{{ c.reason }}{% if c.decision_note %} · HR: {{ c.decision_note }}{% endif %}</div>
+        {% if c.status == "PENDING" %}
+        <form method="post" action="/attendance/correction/cancel">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ c.id }}">
+          <button type="submit" class="link">Cancel request</button>
+        </form>
+        {% endif %}
+      </div>
+      <span class="pill status-{{ c.status }}">{{ c.status.capitalize() }}</span>
+    </div>
+    {% endfor %}
   </div>
 </section>
 {% endif %}
@@ -98,7 +157,7 @@
         <div class="d">{{ day.date.strftime("%b %d").replace(" 0", " ") }}<small>{{ day.date.strftime("%A") }}</small></div>
         <div>
           {% for s in day.scans %}
-          <div class="scan"><span>In {{ s["in"] }}</span><span class="{{ '' if s.out else 'out-missing' }}">{{ ("Out " ~ s.out) if s.out else "No time-out" }}</span></div>
+          <div class="scan"><span>In {{ s["in"] }}</span><span class="{{ '' if s.out else 'out-missing' }}">{{ ("Out " ~ s.out) if s.out else "No time-out" }}{{ " · fixed by HR" if s.manual }}</span></div>
           {% endfor %}
         </div>
       </div>

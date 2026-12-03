@@ -116,13 +116,15 @@ def _blocks(rows: List[dict], employee_id: str, category: str, day: date) -> Lis
 
 
 def clear_test_data(db: AttendanceDatabase, actor: str = SYSTEM_ACTOR) -> Dict[str, int]:
-    """Removes every TEST- employee and their logs, schedules, tickets and alert acknowledgements."""
+    """Removes every TEST- employee and their logs, schedules, requests, actions and alert acknowledgements."""
     with db._write_transaction() as cursor:
         counts = {}
         for key, sql in (
             ("logs_removed", "DELETE FROM logs WHERE employee_id GLOB ?;"),
             ("tickets_removed", "DELETE FROM tickets WHERE employee_id GLOB ?;"),
             ("leave_removed", "DELETE FROM leave_requests WHERE employee_id GLOB ?;"),
+            ("corrections_removed", "DELETE FROM attendance_corrections WHERE employee_id GLOB ?;"),
+            ("disciplinary_removed", "DELETE FROM disciplinary_actions WHERE employee_id GLOB ?;"),
             ("notifications_removed", "DELETE FROM notifications WHERE employee_id GLOB ?;"),
             ("portal_accounts_removed", "DELETE FROM portal_accounts WHERE employee_id GLOB ?;"),
             ("portal_sessions_removed", "DELETE FROM portal_sessions WHERE employee_id GLOB ?;"),

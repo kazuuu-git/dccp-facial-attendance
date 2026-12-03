@@ -32,6 +32,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
 
 from src.dashboard import analytics
+from src.database import corrections
 from src.database import portal_accounts as pa
 from src.database.days_off import LEAVE_TYPES, DaysOff
 from src.portal.data import MONTHS, EmployeeData
@@ -226,17 +227,41 @@ def _month_param(request: Request, today: date):
 
 
 async def attendance(request: Request):
+    """Month calendar, day detail and recent scans. POST asks HR to correct the selected day."""
     emp_id, redirect = _require(request)
     if redirect:
         return redirect
+    message, error, fix_form, posted_day = None, None, {}, None
+    if request.method == "POST":
+        form = await request.form()
+        if not _csrf_ok(request, form):
+            return PlainTextResponse("Your session expired. Please reload the page.", status_code=403)
+        fix_form = {k: str(form.get(k, "")) for k in ("day", "what", "time_in", "time_out", "reason")}
+        what = fix_form["what"]
+        try:
+            posted_day = date.fromisoformat(fix_form["day"])
+            if what != "add" and not what.isdigit():
+                raise ValueError("Choose what happened.")
+            cid = corrections.request_correction(
+                request.app.state.db, emp_id, corrections.ADD_SESSION if what == "add" else corrections.TIME_OUT,
+                posted_day, fix_form["reason"], requested_by=pa.portal_actor(emp_id),
+                time_in=fix_form["time_in"], time_out=fix_form["time_out"], log_id=None if what == "add" else what)
+            message, fix_form = f"Correction request #{cid} sent to HR. You will see the decision here.", {}
+        except (ValueError, KeyError) as e:
+            error = str(e).strip("'\"")
+    elif request.query_params.get("cancelled"):
+        message = "Correction request cancelled."
     data = _data(request, emp_id)
-    year, month = _month_param(request, data.today)
+    if posted_day:
+        year, month = posted_day.year, posted_day.month
+    else:
+        year, month = _month_param(request, data.today)
     days = data.month_days(year, month)
     prev_m = date(year, month, 1) - timedelta(days=1)
     next_m = date(year + (month == 12), month % 12 + 1, 1)
     selected = None
     try:
-        picked = date.fromisoformat(request.query_params.get("day", ""))
+        picked = posted_day or date.fromisoformat(request.query_params.get("day", ""))
         if picked.year == year and picked.month == month:
             selected = picked
     except ValueError:
@@ -250,7 +275,24 @@ async def attendance(request: Request):
                  today=data.today, selected=selected, detail=data.day_detail(selected) if selected else None,
                  counts=analytics.dtr_status_counts(days), status_class=STATUS_CLASS,
                  prev_m=f"{prev_m.year}-{prev_m.month:02d}", next_m=f"{next_m.year}-{next_m.month:02d}",
-                 show_next=next_m <= data.today.replace(day=1), logs=data.recent_logs(14))
+                 show_next=next_m <= data.today.replace(day=1), logs=data.recent_logs(14),
+                 fixes=data.corrections(), message=message, error=error, fix_form=fix_form)
+
+
+async def cancel_correction(request: Request):
+    """An employee withdraws their own pending correction request."""
+    emp_id, redirect = _require(request)
+    if redirect:
+        return redirect
+    form = await request.form()
+    if not _csrf_ok(request, form):
+        return PlainTextResponse("Your session expired. Please reload the page.", status_code=403)
+    try:
+        corrections.cancel_correction(request.app.state.db, int(str(form.get("id", "0"))), emp_id,
+                                      actor=pa.portal_actor(emp_id))
+    except ValueError:
+        pass  # not theirs, or already decided: nothing to do
+    return RedirectResponse("/attendance?cancelled=1#fixes", status_code=303)
 
 
 async def dtr_csv(request: Request):
@@ -410,7 +452,8 @@ def create_app(db_path: Optional[str] = None) -> Starlette:
             Route("/change-password", change_password, methods=["GET", "POST"]),
             Route("/logout", logout, methods=["GET", "POST"]),
             Route("/home", home),
-            Route("/attendance", attendance),
+            Route("/attendance", attendance, methods=["GET", "POST"]),
+            Route("/attendance/correction/cancel", cancel_correction, methods=["POST"]),
             Route("/attendance/dtr.csv", dtr_csv),
             Route("/schedule", schedule, methods=["GET", "POST"]),
             Route("/leave/cancel", cancel_leave, methods=["POST"]),
