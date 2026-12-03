@@ -415,6 +415,33 @@ class AttendanceDatabase:
                 """
             )
 
+            # Lateness policy (src/database/late_policy.py): its settings and
+            # the memos and suspensions HR has recorded.
+            cursor.execute("CREATE TABLE IF NOT EXISTS policy_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS disciplinary_actions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    employee_id TEXT NOT NULL,
+                    step TEXT NOT NULL,
+                    lates INTEGER NOT NULL,
+                    late_dates TEXT NOT NULL,
+                    through_date TEXT NOT NULL,
+                    suspension_days TEXT NOT NULL DEFAULT '[]',
+                    note TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    created_by TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'ACTIVE',
+                    revoked_at TEXT,
+                    revoked_by TEXT,
+                    revoke_reason TEXT
+                );
+                """
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_disciplinary_employee ON disciplinary_actions(employee_id, status);"
+            )
+
     # ---------------------------------------------------------- notifications
 
     @staticmethod
@@ -1205,6 +1232,7 @@ class AttendanceDatabase:
                 cursor.execute("DELETE FROM portal_sessions;")
                 cursor.execute("DELETE FROM tickets;")
                 cursor.execute("DELETE FROM leave_requests;")
+                cursor.execute("DELETE FROM disciplinary_actions;")
                 cursor.execute("DELETE FROM notifications;")
                 cursor.execute("DELETE FROM schedule_blocks WHERE owner_type = ?;", (schedule_rules.OWNER_EMPLOYEE,))
                 print("[DB] Cleared all enrolled employee profiles.")

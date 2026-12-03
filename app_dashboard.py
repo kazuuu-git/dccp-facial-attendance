@@ -143,6 +143,10 @@ def main():
                 "func": ui_views.render_leave_view,
                 "icon": ":material/event_busy:"
             },
+            "Late Policy": {
+                "func": ui_views.render_late_policy_view,
+                "icon": ":material/gavel:"
+            },
         },
         "Records": {
             "Analytics": {
@@ -178,8 +182,10 @@ def main():
     pending_tickets = len(db.list_tickets(status="PENDING"))
     open_alerts = sum(not a["acknowledged"] for a in db.find_security_alerts())
     pending_leave = len(DaysOff(db).list_leave(status="PENDING"))
+    pending_policy = len(ui_views.policy_check(db)["pending"])
     badges = {"Tickets": f" ({pending_tickets})" if pending_tickets else "",
               "Leave & Holidays": f" ({pending_leave})" if pending_leave else "",
+              "Late Policy": f" ({pending_policy})" if pending_policy else "",
               "Overview": f" (⚠ {open_alerts})" if open_alerts else ""}
 
     # 2. Apply the 'icon' parameter directly to the buttons

@@ -12,6 +12,7 @@
   --absent: #b91c1c; --absent-soft: rgba(220, 38, 38, .11); --noout: #7e22ce; --noout-soft: rgba(147, 51, 234, .11);
   --extra: #2563eb; --extra-soft: rgba(37, 99, 235, .10); --pending: #8a8f9c; --today: #ca9a00;
   --leave: #0f766e; --leave-soft: rgba(13, 148, 136, .12); --holiday: #475569; --holiday-soft: rgba(100, 116, 139, .14);
+  --suspended: #be185d; --suspended-soft: rgba(190, 24, 93, .11);
   --btn: #2563eb; --btn-ink: #ffffff;
   --radius: 10px; --radius-sm: 8px;
 }
@@ -27,6 +28,7 @@
     --absent: #f87171; --absent-soft: rgba(220, 38, 38, .16); --noout: #c084fc; --noout-soft: rgba(147, 51, 234, .16);
     --extra: #60a5fa; --extra-soft: rgba(37, 99, 235, .16); --pending: #8c90a0; --today: #ca9a00;
     --leave: #2dd4bf; --leave-soft: rgba(13, 148, 136, .18); --holiday: #a3b1c6; --holiday-soft: rgba(148, 163, 184, .16);
+    --suspended: #f472b6; --suspended-soft: rgba(219, 39, 119, .18);
     --btn: #2563eb; --btn-ink: #ffffff;
   }
 }
@@ -40,6 +42,7 @@
   --absent: #f87171; --absent-soft: rgba(220, 38, 38, .16); --noout: #c084fc; --noout-soft: rgba(147, 51, 234, .16);
   --extra: #60a5fa; --extra-soft: rgba(37, 99, 235, .16); --pending: #8c90a0; --today: #ca9a00;
   --leave: #2dd4bf; --leave-soft: rgba(13, 148, 136, .18); --holiday: #a3b1c6; --holiday-soft: rgba(148, 163, 184, .16);
+  --suspended: #f472b6; --suspended-soft: rgba(219, 39, 119, .18);
   --btn: #2563eb; --btn-ink: #ffffff;
 }
 
@@ -101,6 +104,7 @@ h1 { font-size: 1.5rem; margin: 6px 2px 4px; letter-spacing: -.01em; }
 .pill.upcoming, .pill.waiting, .pill.pending { color: var(--muted); background: var(--soft); }
 .pill.leave { color: var(--leave); background: var(--leave-soft); }
 .pill.holiday { color: var(--holiday); background: var(--holiday-soft); }
+.pill.suspended { color: var(--suspended); background: var(--suspended-soft); }
 
 /* Timeline (today's blocks, day detail) */
 .timeline { list-style: none; margin: 0; padding: 0; }
@@ -131,6 +135,7 @@ h1 { font-size: 1.5rem; margin: 6px 2px 4px; letter-spacing: -.01em; }
 .dot.extra { background: var(--extra); }
 .dot.leave { background: var(--leave); }
 .dot.holiday { background: var(--holiday); }
+.dot.suspended { background: var(--suspended); }
 
 /* Reminders */
 .notes { list-style: none; margin: 0; padding: 0; }
@@ -187,6 +192,7 @@ h1 { font-size: 1.5rem; margin: 6px 2px 4px; letter-spacing: -.01em; }
 .agenda .off { border-radius: 10px; padding: 8px 10px; font-weight: 600; font-size: .9rem; }
 .agenda .off.leave { color: var(--leave); background: var(--leave-soft); }
 .agenda .off.holiday { color: var(--holiday); background: var(--holiday-soft); }
+.agenda .off.suspended { color: var(--suspended); background: var(--suspended-soft); }
 .agenda .off + .blk { margin-top: 6px; opacity: .55; }
 .day-off { display: flex; align-items: center; gap: 10px; }
 .dates { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }

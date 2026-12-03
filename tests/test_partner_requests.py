@@ -99,7 +99,7 @@ class TestNotifications(DbCase):
             st.toast.assert_not_called()  # nothing new
             st.session_state.clear()
             ui_views.watch_requests()  # dashboard opened again
-            self.assertIn("2 request(s) waiting for HR", st.toast.call_args.args[0])
+            self.assertIn("2 item(s) waiting for HR", st.toast.call_args.args[0])
 
 
 class TestPortalUpdates(PortalPagesCase):

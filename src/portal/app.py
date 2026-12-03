@@ -49,7 +49,7 @@ STATUS_CLASS = {
     analytics.DAY_ON_TIME: "ok", analytics.DAY_ISSUE: "late", analytics.DAY_NO_TIME_OUT: "noout",
     analytics.DAY_ABSENT: "absent", analytics.DAY_PART_ABSENT: "absent", analytics.DAY_UNSCHEDULED: "extra",
     analytics.DAY_SCHEDULED: "pending", analytics.DAY_NO_SCHEDULE: "none", analytics.DAY_NOT_ENROLLED: "none",
-    analytics.DAY_LEAVE: "leave", analytics.DAY_HOLIDAY: "holiday",
+    analytics.DAY_LEAVE: "leave", analytics.DAY_HOLIDAY: "holiday", analytics.DAY_SUSPENDED: "suspended",
 }
 
 LOGIN_MESSAGES = {

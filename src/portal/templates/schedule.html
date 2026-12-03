@@ -16,7 +16,7 @@
       <div class="day">{{ d.date.strftime("%a") }}<small>{{ d.date.strftime("%b %d").replace(" 0", " ") }}</small>
         {% if d.is_today %}<span class="today-tag">Today</span>{% endif %}</div>
       <div>
-        {% if d.off %}<div class="off {{ 'holiday' if d.off[0] == 'Holiday' else 'leave' }}">{{ d.off[0] }} · {{ d.off[1] }}</div>{% endif %}
+        {% if d.off %}<div class="off {{ {'Holiday': 'holiday', 'Suspended': 'suspended'}.get(d.off[0], 'leave') }}">{{ d.off[0] }} · {{ d.off[1] }}</div>{% endif %}
         {% for b in d.blocks %}
         <div class="blk"><div class="t">{{ b.when }}</div><div class="l">{{ b.label }}</div></div>
         {% else %}

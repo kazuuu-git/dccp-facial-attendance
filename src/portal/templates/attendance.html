@@ -4,7 +4,7 @@
 {% set labels = {"ok": "On time", "late": "Late / left early", "absent": "Absent", "noout": "No time-out",
                  "extra": "Not scheduled", "pending": "Upcoming", "upcoming": "Upcoming",
                  "active": "In progress", "waiting": "Not timed in", "none": "No classes", "leave": "On leave",
-                 "holiday": "Holiday"} %}
+                 "holiday": "Holiday", "suspended": "Suspended"} %}
 
 
 <header class="page-head">
@@ -44,6 +44,7 @@
     <span><span class="dot extra"></span>Not scheduled</span>
     {% if counts.get("On leave") %}<span><span class="dot leave"></span>On leave</span>{% endif %}
     {% if counts.get("Holiday") %}<span><span class="dot holiday"></span>Holiday</span>{% endif %}
+    {% if counts.get("Suspended") %}<span><span class="dot suspended"></span>Suspended</span>{% endif %}
   </div>
 </section>
 
@@ -55,7 +56,7 @@
     {% if selected == today %}<span class="muted">Today</span>{% endif %}</div>
   <div class="card">
     {% if detail.off %}
-    <div class="day-off"><span class="pill {{ 'holiday' if detail.off[0] == 'Holiday' else 'leave' }}">{{ detail.off[0] }}</span>
+    <div class="day-off"><span class="pill {{ {'Holiday': 'holiday', 'Suspended': 'suspended'}.get(detail.off[0], 'leave') }}">{{ detail.off[0] }}</span>
       <span>{{ detail.off[1] }}</span></div>
     {% for s in detail.scans %}
     <div class="scan mt-8"><span>In {{ s["in"] }}</span><span class="{{ '' if s.out else 'out-missing' }}">{{ ("Out " ~ s.out) if s.out else "No time-out" }}</span></div>

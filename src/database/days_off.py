@@ -14,6 +14,7 @@ anyone's attendance or on-time percentage (analytics.schedule_compliance).
 Every change is recorded in the audit log.
 """
 
+import json
 from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
@@ -28,6 +29,7 @@ MAX_HOLIDAY_NAME_LENGTH = 80
 # Kinds of day off, as shown on calendars (see analytics.DAY_HOLIDAY / DAY_LEAVE).
 KIND_HOLIDAY = "Holiday"
 KIND_LEAVE = "On leave"
+KIND_SUSPENDED = "Suspended"  # days of a suspension HR recorded under the lateness policy
 
 _TS = "%Y-%m-%d %H:%M:%S"
 
@@ -224,7 +226,8 @@ class DaysOff:
         """
         Excused days in [start, end] for analytics:
         {date: ("Holiday", name)} for everyone and
-        {(employee_id, date): ("On leave", leave type)} for approved leave.
+        {(employee_id, date): ("On leave", leave type)} for approved leave and
+        {(employee_id, date): ("Suspended", "Suspension")} for suspension days.
         """
         start, end = _as_date(start), _as_date(end)
         out: Dict[object, Tuple[str, str]] = {}
@@ -240,11 +243,19 @@ class DaysOff:
             while day <= last:
                 out[(r["employee_id"], day)] = (KIND_LEAVE, r["leave_type"])
                 day += timedelta(days=1)
+        # Suspensions (src/dashboard/late_policy.py) win over leave on the same day.
+        for r in self._rows("SELECT employee_id, step, suspension_days FROM disciplinary_actions "
+                            "WHERE status = 'ACTIVE' AND suspension_days != '[]';"):
+            label = "Extended suspension" if r["step"] == "EXTENDED_SUSPENSION" else "Suspension"
+            for text in json.loads(r["suspension_days"]):
+                day = _as_date(text)
+                if start <= day <= end:
+                    out[(r["employee_id"], day)] = (KIND_SUSPENDED, label)
         return out
 
 
 def day_off(days_off: Optional[dict], employee_id: str, day: date) -> Optional[Tuple[str, str]]:
-    """("Holiday", name) or ("On leave", type) if the employee is excused that day, else None."""
+    """("Holiday", name), ("On leave", type) or ("Suspended", ...) if the employee is not expected that day."""
     if not days_off:
         return None
     return days_off.get(day) or days_off.get((employee_id, day))

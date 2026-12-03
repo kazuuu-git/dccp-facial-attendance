@@ -13,7 +13,7 @@ from typing import Dict, Optional
 import pandas as pd
 
 from src.database import schedule_rules
-from src.database.days_off import KIND_HOLIDAY, KIND_LEAVE, day_off
+from src.database.days_off import KIND_HOLIDAY, KIND_LEAVE, KIND_SUSPENDED, day_off
 
 TIME_FORMAT = "%Y-%m-%d %I:%M:%S %p"
 DEFAULT_START_TIME = time(8, 0)
@@ -345,7 +345,7 @@ def daily_time_record(sessions: pd.DataFrame, compliance: pd.DataFrame, employee
             "Weekday": WEEKDAYS[day.weekday()],
             "AM Arrival": fmt(am_s["in_dt"]) if am_s is not None else (
                 off[1].upper() if off and off[0] == KIND_HOLIDAY and pm_s is None else
-                "ON LEAVE" if off and pm_s is None else ""),
+                off[0].upper() if off and pm_s is None else ""),
             "AM Departure": fmt(am_s["out_dt"]) if am_s is not None else "",
             "PM Arrival": fmt(pm_s["in_dt"]) if pm_s is not None else "",
             "PM Departure": fmt(pm_s["out_dt"]) if pm_s is not None else "",
@@ -514,6 +514,7 @@ DAY_PART_ABSENT = "Partly absent"
 DAY_UNSCHEDULED = "Attended, not scheduled"
 DAY_HOLIDAY = KIND_HOLIDAY
 DAY_LEAVE = KIND_LEAVE
+DAY_SUSPENDED = KIND_SUSPENDED
 DAY_SCHEDULED = "Scheduled"      # today/future blocks not finished yet
 DAY_NO_SCHEDULE = "No schedule"
 DAY_NOT_ENROLLED = "Not enrolled yet"

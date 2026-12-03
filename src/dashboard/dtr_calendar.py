@@ -26,11 +26,12 @@ STATUS_STYLE = {
     analytics.DAY_NO_SCHEDULE: ("none", "No classes or work"),
     analytics.DAY_NOT_ENROLLED: ("none", "Not enrolled yet"),
     analytics.DAY_LEAVE: ("leave", "On leave"),
+    analytics.DAY_SUSPENDED: ("suspended", "Suspended"),
     analytics.DAY_HOLIDAY: ("holiday", "Holiday"),
 }
 LEGEND_ORDER = [analytics.DAY_ON_TIME, analytics.DAY_ISSUE, analytics.DAY_NO_TIME_OUT, analytics.DAY_ABSENT,
-                analytics.DAY_UNSCHEDULED, analytics.DAY_LEAVE, analytics.DAY_HOLIDAY, analytics.DAY_SCHEDULED,
-                analytics.DAY_NO_SCHEDULE]
+                analytics.DAY_UNSCHEDULED, analytics.DAY_LEAVE, analytics.DAY_SUSPENDED, analytics.DAY_HOLIDAY,
+                analytics.DAY_SCHEDULED, analytics.DAY_NO_SCHEDULE]
 WEEK_HEADS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 
 
@@ -60,6 +61,7 @@ _CSS = """
 .dccp-mc .extra { background: rgba(37,99,235,.14); border-color: #2563eb; }
 .dccp-mc .leave { background: rgba(13,148,136,.16); border-color: #0d9488; }
 .dccp-mc .holiday { background: rgba(100,116,139,.18); border-color: #64748b; }
+.dccp-mc .suspended { background: rgba(190,24,93,.14); border-color: #be185d; }
 .dccp-mc .pending { border-style: dashed; border-color: rgba(128,128,128,.6); }
 .dccp-mc .none { opacity: .55; }
 .dccp-mc-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 10px 0 2px; font-size: 0.875rem; }
@@ -72,6 +74,7 @@ _CSS = """
 .dccp-mc-legend .extra { background: rgba(37,99,235,.3); border-color: #2563eb; }
 .dccp-mc-legend .leave { background: rgba(13,148,136,.35); border-color: #0d9488; }
 .dccp-mc-legend .holiday { background: rgba(100,116,139,.35); border-color: #64748b; }
+.dccp-mc-legend .suspended { background: rgba(190,24,93,.35); border-color: #be185d; }
 .dccp-mc-legend .pending { border-style: dashed; }
 </style>
 """
@@ -88,7 +91,7 @@ def month_calendar_html(days: pd.DataFrame, year: int, month: int, today: Option
                 continue
             info = by_day.get(d, {"status": analytics.DAY_NO_SCHEDULE, "times": [], "details": []})
             css, text = STATUS_STYLE.get(info["status"], ("none", info["status"]))
-            if info["status"] in (analytics.DAY_LEAVE, analytics.DAY_HOLIDAY) and info["details"]:
+            if info["status"] in (analytics.DAY_LEAVE, analytics.DAY_HOLIDAY, analytics.DAY_SUSPENDED) and info["details"]:
                 text = f"{text}: {info['details'][0]}"
             classes = f"dccp-mc-day {css}" + (" dccp-mc-today" if d == today else "")
             tag = '<span class="dccp-mc-tag">Today</span>' if d == today else ""

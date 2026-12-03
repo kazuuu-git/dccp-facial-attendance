@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from src.dashboard import analytics, export_utils, exports, overview, predictive
+from src.dashboard import analytics, export_utils, exports, late_policy, overview, predictive
 from src.dashboard.dtr_calendar import month_calendar_html
 from src.dashboard.schedule_calendar import week_calendar_html
 from src.database.db_manager import (
@@ -459,7 +459,7 @@ REQUEST_CHECK_SECONDS = 15
 
 
 def pending_requests(db):
-    """Pending tickets and leave requests for HR: {key: message}, oldest first."""
+    """Pending tickets, leave requests and late-policy offenses for HR: {key: message}."""
     out = {}
     for t in reversed(db.list_tickets(status="PENDING")):
         who = t.get("employee_name") or t["employee_id"]
@@ -468,6 +468,10 @@ def pending_requests(db):
         who = r.get("employee_name") or r["employee_id"]
         out[f"leave-{r['id']}"] = (f"New leave request from {who}: {r['leave_type'].lower()}, "
                                    f"{r['start_date']} to {r['end_date']}.")
+    for p in policy_check(db)["pending"]:
+        out[f"policy-{p['employee_id']}-{p['late_dates'][-1]}"] = (
+            f"Late policy: {p['full_name']} was late {len(p['late_dates'])} times in {p['month']}. "
+            f"{late_policy.STEP_LABELS[p['step']]} waiting for HR's decision.")
     return out
 
 
@@ -482,7 +486,7 @@ def watch_requests():
     st.session_state["seen_requests"] = set(current)
     if seen is None:
         if current:
-            st.toast(f"{len(current)} request(s) waiting for HR. See Tickets and Leave & Holidays.",
+            st.toast(f"{len(current)} item(s) waiting for HR. See Tickets, Leave & Holidays and Late Policy.",
                      icon=":material/notifications:", duration="long")
         return
     for key, message in current.items():
@@ -708,6 +712,8 @@ def _render_overview():
     scanners = scanner_status.list_scanners(db)
     pending = pending_requests(db)
     tickets = sum(k.startswith("ticket-") for k in pending)
+    leave = sum(k.startswith("leave-") for k in pending)
+    policy = len(pending) - tickets - leave
 
     banners = _render_scanner_problems(scanners, someone_expected_now=not not_in.empty or bool(status["present"]))
     if status["holiday"]:
@@ -722,16 +728,18 @@ def _render_overview():
         ("Scanner", scan_value, scan_detail, "normal" if scan_ok else "inverse",
          "Whether the attendance scanner (attendance.bat) is running, and its last check-in (every "
          f"{scanner_status.CHECK_IN_SECONDS} s)."),
-        ("Expected", len(status["expected"]), f"{len(status['off'])} on leave" if status["off"] else None,
-         "off", "People with a class or work block today (not on leave)."),
+        ("Expected", len(status["expected"]), f"{len(status['off'])} off today" if status["off"] else None,
+         "off", "People with a class or work block today. Not counted: people on leave or suspended."),
         ("Present", len(status["present"]), None, "off", "Timed in now and not timed out yet."),
         ("Not in yet", len(not_in), None, "off", "Blocks in progress with no time-in yet."),
         ("Late", len(status["late"]), None, "off",
          "Arrived after the grace period for at least one block today."),
         ("Blocked", blocked_today, None, "off", "Blocked attempts at the scanner today."),
         ("HR queue", len(pending),
-         f"{tickets} ticket · {len(pending) - tickets} leave" if pending else None, "off",
-         "Tickets and leave requests waiting for HR (Tickets and Leave & Holidays in the sidebar)."),
+         " · ".join(f"{n} {what}" for n, what in ((tickets, "ticket"), (leave, "leave"), (policy, "late"))
+                    if n) or None, "off",
+         "Waiting for HR: tickets, leave requests and late-policy offenses (Tickets, Leave & Holidays and "
+         "Late Policy in the sidebar)."),
     ]
     tile_row = st.container(key="overview_tiles")
     for col, (label, value, delta, delta_color, help_text) in zip(tile_row.columns(len(tiles)), tiles):
@@ -2455,3 +2463,206 @@ def render_leave_view():
                 days_off.remove_holiday(day, actor=DASHBOARD_ACTOR)
                 st.session_state["leave_flash"] = f"Removed the holiday on {day:%b %d, %Y}."
                 st.rerun()
+
+
+# ------------------------------------------------------------- late policy
+
+POLICY_CACHE_SECONDS = 60
+_policy_cache = {}
+
+
+def policy_check(db, fresh=False):
+    """
+    late_policy.check() for this database, reused for POLICY_CACHE_SECONDS:
+    the sidebar badge and HR pop-ups ask for it on every run. Recording or
+    withdrawing an action passes fresh=True.
+    """
+    key = str(db.db_path)
+    hit = _policy_cache.get(key)
+    now = datetime.now()
+    if fresh or hit is None or (now - hit[0]).total_seconds() > POLICY_CACHE_SECONDS or hit[0].date() != now.date():
+        hit = (now, late_policy.check(db, now=now))
+        _policy_cache[key] = hit
+    return hit[1]
+
+
+def _policy_offense_text(p, settings):
+    lates = (f"Late {len(p['late_dates'])} times in {p['month']}: "
+             f"{late_policy.date_list(p['late_dates'])}")
+    if p["more"]:
+        lates += f" (and {p['more']} more late{'s' if p['more'] != 1 else ''} after that)"
+    prior = p["prior"]
+    why = ("no memo or suspension" if prior == 0 else
+           f"{prior} memo or suspension" if prior == 1 else f"{prior} memos or suspensions")
+    return lates, f"{why} in the last {settings['reset_months']} months"
+
+
+def _render_policy_offense(db, p, settings, today):
+    emp, step = p["employee_id"], p["step"]
+    key = f"{emp}_{p['late_dates'][-1].isoformat()}"
+    lates, why = _policy_offense_text(p, settings)
+    st.markdown(f"**{md_escape(p['full_name'])}** · {md_escape(emp)} · {md_escape(p['category'])}  \n"
+                f"{md_escape(lates)}")
+    st.markdown(f"Next step: **{late_policy.STEP_LABELS[step]}** ({md_escape(why)})")
+    start = None
+    if step != late_policy.MEMO:
+        start = st.date_input("Suspension starts on", value=today + timedelta(days=1), min_value=today,
+                              key=f"policy_start_{key}")
+        days = settings["suspension_days" if step == late_policy.SUSPENSION else "extended_days"]
+        try:
+            picked = late_policy.suspension_dates(db, emp, start, days)
+            st.caption(f"Working days: {late_policy.date_list(picked)} ({len(picked)} of {days}). Days with no "
+                       "class or work, holidays and leave are skipped." if picked else
+                       "No working days found from that date; check their schedule.")
+        except ValueError as e:
+            st.caption(_clean_error(e))
+    note = st.text_input("Note to the employee (needed to excuse)", max_chars=late_policy.MAX_NOTE_LENGTH,
+                         key=f"policy_note_{key}")
+    c_ok, c_excuse = st.columns(2)
+    label = "Issue memo" if step == late_policy.MEMO else f"Record {late_policy.STEP_LABELS[step].lower()}"
+    record = c_ok.button(label, type="primary", width="stretch", key=f"policy_record_{key}")
+    excuse = c_excuse.button("Excuse", width="stretch", key=f"policy_excuse_{key}",
+                             help="For valid reasons (for example a documented emergency). The lates are not "
+                                  "counted again and do not move the employee up a step.")
+    if record or excuse:
+        try:
+            action_id = late_policy.record_action(
+                db, emp, late_policy.EXCUSED if excuse else step, p["late_dates"], actor=DASHBOARD_ACTOR,
+                note=note, suspension_start=start, settings=settings)
+            policy_check(db, fresh=True)
+            done = "excused" if excuse else f"{late_policy.STEP_LABELS[step].lower()} recorded"
+            st.session_state["policy_flash"] = (
+                f"#{action_id}: {done} for {p['full_name']}." + ("" if excuse else " They were notified in the portal."))
+            st.rerun()
+        except ValueError as e:
+            st.error(_clean_error(e))
+
+
+POLICY_HISTORY_COLUMNS = ["#", "Recorded", "Employee ID", "Name", "Step", "Late days", "Suspended on", "Note",
+                          "By", "Status"]
+
+
+def _policy_history_table(actions):
+    rows = []
+    for a in actions:
+        status = "Active" if a["status"] == late_policy.ACTIVE else f"Withdrawn: {a['revoke_reason']}"
+        rows.append([a["id"], a["created_at"][:16], a["employee_id"], a.get("employee_name") or "",
+                     late_policy.STEP_LABELS.get(a["step"], a["step"]), late_policy.date_list(a["late_dates"]),
+                     late_policy.date_list(a["suspension_days"]) if a["suspension_days"] else "", a["note"],
+                     a["created_by"], status])
+    table = pd.DataFrame(rows, columns=POLICY_HISTORY_COLUMNS)
+    empty = [c for c in ("Suspended on", "Note") if table[c].astype(str).str.strip().eq("").all()]
+    return table.drop(columns=empty)
+
+
+def render_late_policy_view():
+    inject_custom_css()
+    db = AttendanceDatabase()
+    today = datetime.now().date()
+    result = policy_check(db)
+    settings = result["settings"]
+    _header(
+        "Late Policy",
+        f"{settings['threshold']} lates in a month: memo, then suspension, then extended suspension. "
+        "HR confirms every step.",
+        group="Personnel",
+    )
+    _show_flash("policy_flash")
+    pending, watch = result["pending"], result["watch"]
+    actions = late_policy.list_actions(db)
+    active = [a for a in actions if a["status"] == late_policy.ACTIVE]
+    since = late_policy._months_before(today, settings["reset_months"])
+    suspended_today = {a["employee_id"] for a in active if today in a["suspension_days"]}
+    near = sum(w["lates"] >= settings["threshold"] - 1 for w in watch)
+
+    m = st.columns(4)
+    m[0].metric("Needs HR decision", len(pending), border=True)
+    m[1].metric("One late from the limit", near, border=True,
+                help=f"{settings['threshold'] - 1} lates this month; one more is an offense.")
+    m[2].metric("Memos & suspensions",
+                sum(a["step"] in late_policy.COUNTED_STEPS and a["through_date"] > since for a in active),
+                border=True, help=f"Recorded in the last {settings['reset_months']} months and not withdrawn.")
+    m[3].metric("Suspended today", len(suspended_today), border=True)
+    st.caption(
+        f"A late is a day with at least one class or work block started after the grace period, counted from "
+        f"{settings['effective_from']:%b %d, %Y}. Every {settings['threshold']} lates in a calendar month is an "
+        f"offense. The first offense in {settings['reset_months']} months gets a memo, the second a "
+        f"{settings['suspension_days']}-day suspension and later ones a {settings['extended_days']}-day suspension. "
+        "Suspension days are not counted as absent."
+    )
+
+    tab_pending, tab_watch, tab_history, tab_settings = st.tabs(
+        [f"Needs action ({len(pending)})", f"This month ({len(watch)})", "History", "Settings"])
+    with tab_pending:
+        if not pending:
+            st.info("Nobody has reached the limit. Nothing to decide.")
+        for i, p in enumerate(pending):
+            if i % 2 == 0:
+                row = st.columns(2)
+            with row[i % 2], st.container(border=True):
+                _render_policy_offense(db, p, settings, today)
+
+    with tab_watch:
+        if not watch:
+            st.info("No lates counted this month yet.")
+        else:
+            table = pd.DataFrame([{
+                "Employee ID": w["employee_id"], "Name": w["full_name"], "Category": w["category"],
+                "Lates": f"{w['lates']} of {settings['threshold']}",
+                "Late days": late_policy.date_list(w["late_dates"]),
+                "At the limit": late_policy.STEP_LABELS[w["step"]],
+            } for w in watch])
+            st.dataframe(table, hide_index=True, width="stretch")
+            st.caption("Lates already covered by a memo, suspension or excuse are not counted again.")
+
+    with tab_history:
+        if not actions:
+            st.info("No memos or suspensions yet.")
+        else:
+            st.dataframe(_policy_history_table(actions), hide_index=True, width="stretch")
+            if active:
+                c_pick, c_reason, c_btn = st.columns([2, 3, 1], vertical_alignment="bottom")
+                pick = c_pick.selectbox(
+                    "Withdraw (for example recorded by mistake)",
+                    [f"#{a['id']} · {a['employee_id']} · {late_policy.STEP_LABELS[a['step']]}" for a in active],
+                    key="policy_revoke_pick")
+                reason = c_reason.text_input("Reason", max_chars=late_policy.MAX_NOTE_LENGTH,
+                                             key="policy_revoke_reason")
+                if c_btn.button("Withdraw", width="stretch", key="policy_revoke"):
+                    action_id = int(pick.split(" ")[0][1:])
+                    try:
+                        late_policy.revoke_action(db, action_id, reason, actor=DASHBOARD_ACTOR)
+                        policy_check(db, fresh=True)
+                        st.session_state["policy_flash"] = (
+                            f"#{action_id} withdrawn. Its lates count again and any suspension days are working "
+                            "days again.")
+                        st.rerun()
+                    except ValueError as e:
+                        st.error(_clean_error(e))
+
+    with tab_settings:
+        with st.form("policy_settings"):
+            c1, c2, c3, c4, c5 = st.columns(5)
+            values = {
+                "threshold": c1.number_input("Lates per offense", *late_policy.LIMITS["threshold"],
+                                             value=settings["threshold"]),
+                "suspension_days": c2.number_input("Suspension (working days)",
+                                                   *late_policy.LIMITS["suspension_days"],
+                                                   value=settings["suspension_days"]),
+                "extended_days": c3.number_input("Extended suspension (working days)",
+                                                 *late_policy.LIMITS["extended_days"],
+                                                 value=settings["extended_days"]),
+                "reset_months": c4.number_input("Clean record after (months)", *late_policy.LIMITS["reset_months"],
+                                                value=settings["reset_months"]),
+                "effective_from": c5.date_input("Count lates from", value=settings["effective_from"]),
+            }
+            st.caption("Changes apply to offenses not decided yet; recorded memos and suspensions stay as they are.")
+            saved = st.form_submit_button("Save settings", type="primary")
+        if saved:
+            try:
+                changes = late_policy.save_settings(db, values, actor=DASHBOARD_ACTOR)
+                policy_check(db, fresh=True)
+                st.session_state["policy_flash"] = "Settings saved." if changes else "Nothing changed."
+                st.rerun()
+            except ValueError as e:
+                st.error(_clean_error(e))

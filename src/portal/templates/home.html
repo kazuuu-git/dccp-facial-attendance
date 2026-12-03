@@ -11,7 +11,7 @@
   <div class="date">{{ now.strftime("%A, %B %d").replace(" 0", " ") }}</div>
   <h1>{{ greeting }}, {{ first_name }}</h1>
   {% if off %}
-    <div class="hero-next"><div class="what">{{ "Holiday: " ~ off[1] if off[0] == "Holiday" else "You are on leave today (" ~ off[1] ~ ")" }}. No classes or work expected.</div></div>
+    <div class="hero-next"><div class="what">{{ "Holiday: " ~ off[1] if off[0] == "Holiday" else "You are suspended today (" ~ off[1]|lower ~ ")" if off[0] == "Suspended" else "You are on leave today (" ~ off[1] ~ ")" }}. No classes or work expected.</div></div>
   {% elif current %}
     <div class="hero-next">
       <div>

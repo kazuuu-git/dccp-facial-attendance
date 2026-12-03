@@ -60,12 +60,12 @@ class EmployeeData:
 
     # ------------------------------------------------------------ helpers
     def days_off(self, start: date, end: date) -> dict:
-        """Holidays and this employee's approved leave in [start, end]."""
+        """Holidays and this employee's approved leave and suspension days in [start, end]."""
         return {k: v for k, v in DaysOff(self.db).days_off_map(start, end).items()
                 if not isinstance(k, tuple) or k[0] == self.employee_id}
 
     def day_off(self, day: date):
-        """("Holiday", name) or ("On leave", type) for that day, else None."""
+        """("Holiday", name), ("On leave", type) or ("Suspended", ...) for that day, else None."""
         return day_off(self.days_off(day, day), self.employee_id, day)
 
     def blocks_on(self, day: date) -> List[dict]:
