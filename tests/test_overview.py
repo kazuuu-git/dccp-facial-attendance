@@ -148,10 +148,11 @@ class TestOverviewPage(unittest.TestCase):
                 self.assertEqual(len(app.exception), 0)
                 self.assertEqual(app.session_state["current_view"], "Overview")
                 labels = [m.label for m in app.metric]
-                for label in ("Expected today", "Present now", "Not in yet", "Late today", "Blocked today",
-                              "Open alerts"):
+                for label in ("Scanner", "Expected", "Present", "Not in yet", "Late", "Blocked", "HR queue"):
                     self.assertIn(label, labels)
-                self.assertTrue(any("Scanner running" in s.value for s in app.success))
+                scanner = next(m for m in app.metric if m.label == "Scanner")
+                self.assertEqual(scanner.value, "Running")
+                self.assertEqual(len(app.error), 0, "no banner while the scanner runs")
                 self.assertTrue(any("Overview (" in b.label for b in app.sidebar.button), "open alert badge")
             del db
             gc.collect()

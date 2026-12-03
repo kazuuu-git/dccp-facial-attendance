@@ -231,6 +231,49 @@ class TestSnapshots(DbCase):
         with mock.patch.object(snapshots, "blocked_burst_count", broken), mock.patch("builtins.print"):
             app_scanner._snapshot_if_repeated(self.db, None, frame, None)  # never stops the scanner
 
+    def _alert_with_two_snapshots(self):
+        now = datetime.now().replace(microsecond=0)
+        for minutes in range(-8, 1, 2):
+            self.blocked(now + timedelta(minutes=minutes))
+        for count, minutes in ((3, -4), (6, 0)):
+            snapshots.save_snapshot(self.db, None, np.zeros((60, 80, 3), dtype=np.uint8), count,
+                                    now=now + timedelta(minutes=minutes))
+        return self.db.find_security_alerts()[0]
+
+    @staticmethod
+    def _mock_st(**buttons):
+        st = mock.MagicMock()
+        st.columns.side_effect = lambda spec, **kw: [mock.MagicMock() for _ in range(spec if isinstance(spec, int)
+                                                                                     else len(spec))]
+        st.tabs.side_effect = lambda labels: [mock.MagicMock() for _ in labels]
+        st.dialog.side_effect = lambda *a, **kw: (lambda body: body)
+        st.button.side_effect = lambda label, **kw: buttons.get(label.split(" (")[0], False)
+        return st
+
+    def test_overview_alert_is_one_compact_row_with_the_newest_snapshot(self):
+        alert = self._alert_with_two_snapshots()
+        st = self._mock_st()
+        with mock.patch.object(ui_views, "st", st):
+            ui_views._render_alert_row(self.db, alert, compact=True)
+        self.assertEqual(st.image.call_count, 1)
+        path, kwargs = st.image.call_args.args[0], st.image.call_args.kwargs
+        self.assertIn("_6.jpg", path, "the newest snapshot")
+        self.assertEqual(kwargs["width"], ui_views.OVERVIEW_SNAPSHOT_PX)
+        self.assertEqual([c.args[0] for c in st.button.call_args_list], ["Acknowledge", "Snapshots"])
+
+    def test_logs_alert_shows_thumbnails_and_all_snapshots_full_size(self):
+        alert = self._alert_with_two_snapshots()
+        st = self._mock_st(**{"View full size": True})
+        with mock.patch.object(ui_views, "st", st):
+            ui_views._render_alert_row(self.db, alert)
+        thumbs = st.image.call_args_list[0]
+        self.assertEqual(len(thumbs.args[0]), 2, "both thumbnails in one row")
+        self.assertEqual(thumbs.kwargs["width"], ui_views.SNAPSHOT_THUMB_WIDTH)
+        self.assertTrue(thumbs.kwargs["caption"][0].startswith("Attempt 6"), "newest first")
+        self.assertEqual(st.image.call_count, 1 + 2, "thumbnails, then each picture full size in the pop-up")
+        self.assertEqual(st.dialog.call_args.kwargs, {"width": "large"})
+        st.tabs.assert_called_once()
+
     def test_alert_on_the_dashboard_shows_the_snapshot(self):
         now = datetime.now().replace(microsecond=0)
         for minutes in (-4, -2, 0):
@@ -240,10 +283,14 @@ class TestSnapshots(DbCase):
         at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app_dashboard.py"), default_timeout=60)
         at.run()
         self.assertEqual(len(at.exception), 0)
-        captions = " ".join(c.value for c in at.caption)
-        self.assertIn("Snapshots are kept for", captions, "the alert shows the scanner's picture")
-        self.assertNotIn("No snapshot for this alert", captions)
-
+        labels = [b.label for b in at.button]
+        self.assertIn("Snapshots", labels, "the Overview's alert panel has the picture")
+        self.assertFalse(any("No snapshot" in c.value for c in at.caption))
+        at.session_state["current_view"] = "Live Attendance Logs"
+        at.run()
+        self.assertEqual(len(at.exception), 0)
+        self.assertIn("View full size (1)", [b.label for b in at.button])
+        self.assertIn("Snapshots are kept for", " ".join(c.value for c in at.caption))
 
 if __name__ == "__main__":
     unittest.main()

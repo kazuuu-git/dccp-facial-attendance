@@ -93,6 +93,27 @@ def inject_custom_css():
         .section-head.first { margin-top: 0.4rem; }
         .section-label { margin: 0.2rem 0 0.35rem 0; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.06em;
             text-transform: uppercase; opacity: 0.6; }
+        /* Desktop console: narrower side margins than Streamlit's 5rem, so
+           tables fit a 1366 px laptop screen without scrolling sideways. */
+        [data-testid="stMainBlockContainer"] { padding: 2.75rem 2rem 1rem 2rem; }
+        /* Overview panels */
+        .panel-head { display: flex; align-items: center; gap: 0.5rem; margin: 0 0 0.35rem 0;
+            font-size: 1rem; font-weight: 600; line-height: 1.4; }
+        .panel-count { font-size: 0.75rem; font-weight: 600; padding: 0 0.5rem; border-radius: 999px;
+            background: color-mix(in srgb, currentColor 12%, transparent); }
+        .panel-count.alarm { background: rgba(220, 38, 38, 0.18); color: #ef4444; }
+        .st-key-overview_tiles [data-testid="stMetricValue"] { font-size: 1.7rem; }
+        /* Below 1400 px (small laptops) the Overview's panel rows stack, so tables keep their width. */
+        @media (max-width: 1399px) {
+            .st-key-ov_attention > [data-testid="stLayoutWrapper"] > [data-testid="stHorizontalBlock"],
+            .st-key-ov_activity > [data-testid="stLayoutWrapper"] > [data-testid="stHorizontalBlock"] {
+                flex-wrap: wrap; }
+            .st-key-ov_attention > [data-testid="stLayoutWrapper"] > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"],
+            .st-key-ov_activity > [data-testid="stLayoutWrapper"] > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:first-child {
+                flex: 1 1 100% !important; width: 100% !important; min-width: 100% !important; }
+            .st-key-ov_activity > [data-testid="stLayoutWrapper"] > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+                flex: 1 1 calc(50% - 1rem) !important; }
+        }
         </style>
     """, unsafe_allow_html=True)
 
@@ -227,37 +248,23 @@ def _sample_preview_logs():
     })
 
 
+def _alert_rule():
+    return (f"Alert rule: {ALERT_THRESHOLD} or more blocked attempts, each within {ALERT_WINDOW_MINUTES:g} minutes "
+            "of the previous one. A blocked attempt is not necessarily a confirmed spoof (e.g. poor lighting). "
+            f"Snapshots are kept for {snapshots.KEEP_DAYS} days.")
+
+
 def _render_security_alerts():
-    """Open security alerts (repeated blocked attempts), each with an Acknowledge button."""
+    """Open security alerts (repeated blocked attempts) on Live Attendance Logs, one compact row each."""
     db = AttendanceDatabase()
     open_alerts = [a for a in db.find_security_alerts() if not a["acknowledged"]]
     if not open_alerts:
         return
-    st.error(
-        f"⚠️ {len(open_alerts)} security alert(s): repeated blocked attempts. Check who was at the "
-        "scanner, then acknowledge the alert."
-    )
+    st.error(f"{len(open_alerts)} security alert(s): repeated blocked attempts. Check who was at the scanner, "
+             "then acknowledge the alert.", icon=":material/gpp_maybe:")
     for alert in open_alerts:
-        who = alert["employee_id"]
-        if alert.get("full_name"):
-            who = f"{who} — {alert['full_name']}"
-        with st.container(border=True):
-            col_text, col_btn = st.columns([4, 1])
-            with col_text:
-                st.markdown(
-                    f"**{alert['count']} blocked attempts** · {md_escape(who)}  \n"
-                    f"{md_escape(alert['first_at'])} → {md_escape(alert['last_at'])}"
-                )
-                st.caption(
-                    f"Rule: {ALERT_THRESHOLD} or more blocked attempts, each within "
-                    f"{ALERT_WINDOW_MINUTES:g} minutes of the previous one. A blocked attempt is not "
-                    "necessarily a confirmed spoof (e.g. poor lighting)."
-                )
-                _render_alert_snapshots(db, alert)
-            with col_btn:
-                if st.button("Acknowledge", key=f"ack_{alert['key']}", use_container_width=True):
-                    db.acknowledge_alert(alert["key"], alert["count"], actor=DASHBOARD_ACTOR)
-                    st.rerun()
+        _render_alert_row(db, alert)
+    st.caption(_alert_rule())
 
 
 LIVE_EVENTS = ["Time-in", "Time-out", "Blocked attempt"]
@@ -312,33 +319,90 @@ def live_chart_data(df, today=None):
     return by_hour, pd.DataFrame(rows)
 
 
+def _live_chart(data, height=240):
+    return _bar(data, "label", "Count", y_title="Scans", stack_field="Event",
+                color_domain=LIVE_EVENTS, color_range=LIVE_EVENT_COLORS).properties(height=height)
+
+
 def _render_live_charts(df):
+    """Today by hour and the last 7 days, side by side."""
     by_hour, by_day = live_chart_data(df)
-    col_hour, col_day = st.columns(2)
-    for col, data, title, x_title in ((col_hour, by_hour, "Today by hour", None),
-                                      (col_day, by_day, "Last 7 days", None)):
+    for col, data, title in zip(st.columns(2), (by_hour, by_day), ("Today by hour", "Last 7 days")):
         with col:
             st.markdown(f"**{title}**")
-            chart = _bar(data, "label", "Count", x_title=x_title, y_title="Scans", stack_field="Event",
-                         color_domain=LIVE_EVENTS, color_range=LIVE_EVENT_COLORS).properties(height=240)
-            st.altair_chart(chart, use_container_width=True)
+            st.altair_chart(_live_chart(data), use_container_width=True)
 
 
-def _render_alert_snapshots(db, alert):
-    """The scanner's pictures from this burst of blocked attempts (src/database/snapshots.py)."""
+SNAPSHOT_THUMB_WIDTH = 150  # Live Attendance Logs; the Overview fits one picture to its panel
+SNAPSHOTS_PER_ROW = 3
+
+
+def _short_time(ts, today):
+    """'5:57 PM' today, 'Dec 02, 5:57 PM' on another day."""
+    dt = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S")
+    clock = dt.strftime("%I:%M %p").lstrip("0")
+    return clock if dt.date() == today else f"{dt:%b %d}, {clock}"
+
+
+def _alert_pictures(db, alert):
+    """The scanner's snapshots from this burst (src/database/snapshots.py), newest first, with a label."""
     until = (datetime.strptime(alert["last_at"], "%Y-%m-%d %H:%M:%S") + timedelta(minutes=1)).strftime(
         "%Y-%m-%d %H:%M:%S")
     pictures = snapshots.list_snapshots(db, alert["employee_id"], since=alert["first_at"], until=until)
-    if not pictures:
-        st.caption("No snapshot for this alert (taken by the scanner from now on, when an alert is raised).")
-        return
-    cols = st.columns(min(len(pictures), 3))
-    for col, pic in zip(cols, reversed(pictures[:3])):
-        with col:
-            taken = datetime.strptime(pic["taken_at"], "%Y-%m-%d %H:%M:%S")
-            st.image(str(pic["path"]), use_container_width=True,
-                     caption=f"{taken:%I:%M:%S %p} · attempt {pic['blocked_count']}")
-    st.caption(f"Snapshots are kept for {snapshots.KEEP_DAYS} days.")
+    for pic in pictures:
+        taken = datetime.strptime(pic["taken_at"], "%Y-%m-%d %H:%M:%S")
+        pic["label"] = f"Attempt {pic['blocked_count']} · {taken:%I:%M:%S %p}"
+    return sorted(pictures, key=lambda p: p["taken_at"], reverse=True)
+
+
+def _show_snapshots_full_size(title, pictures):
+    """Pop-up with every snapshot of an alert at full size, one tab each (newest first)."""
+    def body():
+        for tab, pic in zip(st.tabs([p["label"] for p in pictures]), pictures):
+            with tab:
+                st.image(str(pic["path"]), use_container_width=True)
+    st.dialog(title, width="large")(body)()
+
+
+def _render_alert_row(db, alert, compact=False):
+    """
+    One alert in a bordered row: who and when, the snapshots and the buttons.
+    `compact` (the Overview panel): the newest snapshot only, fitted to a
+    narrow panel. Otherwise (Live Attendance Logs): up to SNAPSHOTS_PER_ROW
+    thumbnails side by side; "View full size" shows them all.
+    """
+    pictures = _alert_pictures(db, alert)
+    who = alert.get("full_name") or ("Unknown face" if alert["employee_id"] == "UNKNOWN" else alert["employee_id"])
+    today = datetime.now().date()
+    when = f"{_short_time(alert['first_at'], today)} → {_short_time(alert['last_at'], today)}"
+    title = f"{alert['count']} blocked attempts · {who}"
+    where = "c" if compact else "f"
+    with st.container(border=True):
+        if compact:
+            col_pic, col_text, col_btn = st.columns([1, 2.2, 1.5], vertical_alignment="center")
+        else:
+            col_text, col_pic, col_btn = st.columns([3, 5, 2], vertical_alignment="center")
+        with col_text:
+            st.markdown(f"**{alert['count']} blocked attempts**  \n{md_escape(who)} · "
+                        f"{md_escape(alert['employee_id'])}  \n:gray[{md_escape(when)}]")
+        with col_pic:
+            if not pictures:
+                st.caption("No snapshot (taken when an alert is raised).")
+            elif compact:
+                st.image(str(pictures[0]["path"]), width=OVERVIEW_SNAPSHOT_PX)
+            else:
+                shown = pictures[:SNAPSHOTS_PER_ROW]
+                st.image([str(p["path"]) for p in shown], width=SNAPSHOT_THUMB_WIDTH,
+                         caption=[p["label"] for p in shown])
+        with col_btn:
+            if st.button("Acknowledge", key=f"ack_{alert['key']}_{where}", use_container_width=True,
+                         icon=":material/done:"):
+                db.acknowledge_alert(alert["key"], alert["count"], actor=DASHBOARD_ACTOR)
+                st.rerun()
+            if pictures and st.button("Snapshots" if compact else f"View full size ({len(pictures)})",
+                                      key=f"snap_{alert['key']}_{where}", use_container_width=True,
+                                      icon=":material/zoom_in:"):
+                _show_snapshots_full_size(title, pictures)
 
 
 def _render_live_logs(status_choice, category_choice, search):
@@ -426,6 +490,21 @@ def watch_requests():
 # ---------------------------------------------------------------- overview
 
 OVERVIEW_REFRESH_SECONDS = 10
+# The Overview is one screen of fixed panels (like a SIEM home page): each
+# list shows a fixed number of rows, never scrolls, and links to the full page.
+OVERVIEW_ROWS = 5         # Not timed in
+OVERVIEW_EVENTS = 4       # Latest activity
+OVERVIEW_ALERTS = 2
+OVERVIEW_SNAPSHOT_PX = 104
+OVERVIEW_PANEL_PX = 312   # the attention row
+OVERVIEW_FEED_PX = 272    # the activity row
+OVERVIEW_CHART_PX = 160
+_ROW_PX, _HEAD_PX = 35, 38
+
+
+def _table_height(rows):
+    """Exact height for `rows` rows, so a table shows them all without a scrollbar."""
+    return _HEAD_PX + _ROW_PX * rows + 2
 
 
 def _ago(seconds):
@@ -436,46 +515,82 @@ def _ago(seconds):
     return f"{seconds // 3600} h ago"
 
 
-def _render_scanner_status(db, someone_expected_now):
-    """One line per scanner: running, stopped or not responding (src/database/scanner_status.py)."""
-    scanners = scanner_status.list_scanners(db)
+def _scanner_tile(scanners):
+    """(value, detail, ok) for the Scanner tile (src/database/scanner_status.py)."""
     if not scanners:
-        st.info("Scanner status: no scanner has checked in yet. Start attendance.bat; it checks in every "
-                f"{scanner_status.CHECK_IN_SECONDS} s while it runs.", icon=":material/videocam_off:")
-        return
+        return "Not seen", "No scanner has checked in yet. Start attendance.bat.", False
+    online = [sc for sc in scanners if sc["state"] == scanner_status.ONLINE]
+    if online:
+        value = "Running" if len(online) == 1 else f"{len(online)} running"
+        return value, _ago(online[0]["seconds_ago"]), True
+    newest = scanners[0]
+    value = "Offline" if newest["state"] == scanner_status.OFFLINE else "Stopped"
+    return value, _ago(newest["seconds_ago"]), False
+
+
+def _render_scanner_problems(scanners, someone_expected_now):
+    """A banner only when a scanner needs attention; a running scanner is just the tile."""
     for sc in scanners:
-        text = f"**{md_escape(sc['name'])}**"
-        if sc["state"] == scanner_status.ONLINE:
-            st.success(f"Scanner running · {text} · last check-in {_ago(sc['seconds_ago'])}",
-                       icon=":material/videocam:")
-        elif sc["state"] == scanner_status.STOPPED:
-            msg = f"Scanner stopped · {text} · closed {_ago(sc['seconds_ago'])}"
-            (st.error if someone_expected_now else st.warning)(
-                msg + (" · classes or work are in progress, so scans are being missed" if someone_expected_now
-                       else ""), icon=":material/videocam_off:")
-        else:
-            st.error(f"Scanner not responding · {text} · last check-in {_ago(sc['seconds_ago'])}. It may have "
+        name = f"**{md_escape(sc['name'])}**"
+        if sc["state"] == scanner_status.OFFLINE:
+            st.error(f"Scanner not responding · {name} · last check-in {_ago(sc['seconds_ago'])}. It may have "
                      "crashed or the PC may be off" + (" while classes or work are in progress" if
-                                                      someone_expected_now else "") + ".",
-                     icon=":material/error:")
+                                                      someone_expected_now else "") + ".", icon=":material/error:")
+        elif sc["state"] == scanner_status.STOPPED and someone_expected_now:
+            st.error(f"Scanner stopped · {name} · closed {_ago(sc['seconds_ago'])} · classes or work are in "
+                     "progress, so scans are being missed.", icon=":material/videocam_off:")
 
 
-def _render_pending_requests(db):
-    pending = pending_requests(db)
-    tickets = sum(k.startswith("ticket-") for k in pending)
-    leave = len(pending) - tickets
-    _section("Waiting for HR")
-    if not pending:
-        st.caption("No tickets or leave requests waiting.")
+def _panel_head(title, count=None, alarm=False, link=None):
+    """Panel title with an optional count badge and, on the right, an optional (label, view, key) link."""
+    badge = ""
+    if count is not None:
+        badge = f'<span class="panel-count{" alarm" if alarm and count else ""}">{count}</span>'
+    head = f'<div class="panel-head">{html.escape(title)}{badge}</div>'
+    if not link:
+        st.markdown(head, unsafe_allow_html=True)
         return
-    col_t, col_l = st.columns(2)
-    for col, count, label, view in ((col_t, tickets, "ticket(s)", "Tickets"),
-                                    (col_l, leave, "leave request(s)", "Leave & Holidays")):
-        with col:
-            if st.button(f"{count} {label}", key=f"overview_go_{view}", use_container_width=True,
-                         disabled=count == 0, icon=":material/arrow_forward:"):
-                st.session_state.current_view = view
-                st.rerun()
+    col_title, col_link = st.columns([3, 2], vertical_alignment="center")
+    col_title.markdown(head, unsafe_allow_html=True)
+    with col_link, st.container(horizontal=True, horizontal_alignment="right"):
+        _go_button(*link)
+
+
+def _go_button(label, view, key):
+    """A link-style button that opens another page of the dashboard."""
+    if st.button(label, key=key, type="tertiary", icon=":material/arrow_forward:"):
+        st.session_state.current_view = view
+        st.rerun()
+
+
+def _render_missing_panel(missing):
+    more = len(missing) - OVERVIEW_ROWS
+    _panel_head("Not timed in", len(missing), alarm=True,
+                link=(f"{more} more · Daily Time Record", "Daily Time Record", "ov_more_missing") if more > 0 else None)
+    if missing.empty:
+        st.success("Everyone expected so far has timed in.", icon=":material/check_circle:")
+        return
+    shown = missing.drop(columns=["Employee ID", "Category"]).head(OVERVIEW_ROWS)
+    shown = shown.rename(columns={"Waiting (min)": "Waiting"})
+    shown["Waiting"] = [f"{int(v)} min" if pd.notna(v) else "" for v in shown["Waiting"]]
+    st.dataframe(shown, hide_index=True, use_container_width=True, height=_table_height(len(shown)),
+                 column_config={
+                     "Status": st.column_config.TextColumn(
+                         help=f"{overview.NOT_IN_YET}: the block has started. {overview.MISSED}: it ended with no "
+                              "time-in (Absent in the Daily Time Record)."),
+                     "Waiting": st.column_config.TextColumn(width="small", help="Since the block started."),
+                 })
+
+
+def _render_alerts_panel(db, alerts):
+    more = len(alerts) - OVERVIEW_ALERTS
+    _panel_head("Security alerts", len(alerts), alarm=True,
+                link=(f"{more} more · Live Attendance Logs", "Live Attendance Logs", "ov_more_alerts")
+                if more > 0 else None)
+    if not alerts:
+        st.success("No open alerts.", icon=":material/verified_user:")
+    for alert in alerts[:OVERVIEW_ALERTS]:
+        _render_alert_row(db, alert, compact=True)
 
 
 def _render_overview():
@@ -493,54 +608,66 @@ def _render_overview():
     if not logs.empty:
         blocked_today = int((logs["spoof_status"].astype(str).str.startswith("Failed")
                              & (logs["date"] == now.date().isoformat())).sum())
+    scanners = scanner_status.list_scanners(db)
+    pending = pending_requests(db)
+    tickets = sum(k.startswith("ticket-") for k in pending)
 
-    _render_scanner_status(db, someone_expected_now=not not_in.empty or bool(status["present"]))
+    _render_scanner_problems(scanners, someone_expected_now=not not_in.empty or bool(status["present"]))
     if status["holiday"]:
         st.info(f"Today is a holiday ({md_escape(status['holiday'])}): nobody is expected.",
                 icon=":material/celebration:")
 
-    metrics = [
-        ("Expected today", len(status["expected"]), "People with a class or work block today (not on leave)."),
-        ("Present now", len(status["present"]), "Timed in and not timed out yet."),
-        ("Not in yet", len(not_in), "Blocks in progress with no time-in yet."),
-        ("Late today", len(status["late"]), "Arrived after the grace period for at least one block today."),
-        ("Blocked today", blocked_today, "Blocked attempts at the scanner today."),
-        ("Open alerts", len(alerts), "Repeated blocked attempts that have not been acknowledged."),
+    # Row 1: the numbers.
+    scan_value, scan_detail, scan_ok = _scanner_tile(scanners)
+    tiles = [
+        ("Scanner", scan_value, scan_detail, "normal" if scan_ok else "inverse",
+         "Whether the attendance scanner (attendance.bat) is running, and its last check-in (every "
+         f"{scanner_status.CHECK_IN_SECONDS} s)."),
+        ("Expected", len(status["expected"]), f"{len(status['off'])} on leave" if status["off"] else None,
+         "off", "People with a class or work block today (not on leave)."),
+        ("Present", len(status["present"]), None, "off", "Timed in now and not timed out yet."),
+        ("Not in yet", len(not_in), None, "off", "Blocks in progress with no time-in yet."),
+        ("Late", len(status["late"]), None, "off",
+         "Arrived after the grace period for at least one block today."),
+        ("Blocked", blocked_today, None, "off", "Blocked attempts at the scanner today."),
+        ("HR queue", len(pending),
+         f"{tickets} ticket · {len(pending) - tickets} leave" if pending else None, "off",
+         "Tickets and leave requests waiting for HR (Tickets and Leave & Holidays in the sidebar)."),
     ]
-    for col, (label, value, help_text) in zip(st.columns(len(metrics)), metrics):
+    tile_row = st.container(key="overview_tiles")
+    for col, (label, value, delta, delta_color, help_text) in zip(tile_row.columns(len(tiles)), tiles):
         with col:
-            st.metric(label, value, help=help_text, border=True)
-    if status["off"]:
-        st.caption(f"On leave today: {len(status['off'])}.")
+            st.metric(label, value, delta=delta, delta_color=delta_color, delta_arrow="off", help=help_text,
+                      border=True)
 
-    _render_security_alerts()
+    # Row 2: what needs attention.
+    col_missing, col_alerts = st.container(key="ov_attention").columns([3, 2])
+    with col_missing, st.container(border=True, height=OVERVIEW_PANEL_PX):
+        _render_missing_panel(missing)
+    with col_alerts, st.container(border=True, height=OVERVIEW_PANEL_PX):
+        _render_alerts_panel(db, alerts)
 
-    col_main, col_side = st.columns([3, 2], gap="medium")
-    with col_main:
-        _section("Not timed in", first=True)
-        if missing.empty:
-            st.success("Everyone expected so far has timed in.", icon=":material/check_circle:")
-        else:
-            st.dataframe(missing, hide_index=True, use_container_width=True, height=min(38 + 35 * len(missing), 360))
-            st.caption(f"{overview.NOT_IN_YET}: the block has started. {overview.MISSED}: the block ended with no "
-                       "time-in (shown as Absent in the Daily Time Record).")
-        _render_pending_requests(db)
-    with col_side:
-        _section("Latest activity", first=True)
-        events = overview.recent_events(logs, 15)
+    # Row 3: what is happening.
+    by_hour, by_day = live_chart_data(logs)
+    col_feed, col_hour, col_day = st.container(key="ov_activity").columns([5, 4, 3])
+    with col_feed, st.container(border=True, height=OVERVIEW_FEED_PX):
+        _panel_head("Latest activity", link=("All logs", "Live Attendance Logs", "ov_all_logs"))
+        events = overview.recent_events(logs, OVERVIEW_EVENTS)
         if events.empty:
             st.caption("No scans yet.")
         else:
-            st.dataframe(events, hide_index=True, use_container_width=True, height=38 + 35 * len(events))
-
-    _render_live_charts(logs)
-    st.caption(f"Refreshes every {OVERVIEW_REFRESH_SECONDS} s · last updated {now:%I:%M:%S %p}")
+            st.dataframe(events[["When", "Event", "Name"]], hide_index=True, use_container_width=True,
+                         height=_table_height(len(events)))
+    for col, data, title in ((col_hour, by_hour, "Today by hour"), (col_day, by_day, "Last 7 days")):
+        with col, st.container(border=True, height=OVERVIEW_FEED_PX):
+            _panel_head(title)
+            st.altair_chart(_live_chart(data, OVERVIEW_CHART_PX), use_container_width=True)
 
 
 def render_overview_view():
     inject_custom_css()
-    _header("Overview", "Today at a glance: who is in, who is missing, alerts and the latest scans.",
-            group="Monitoring")
+    _header("Overview", "Today at a glance: who is in, who is missing, alerts and the latest scans. "
+            f"Updates every {OVERVIEW_REFRESH_SECONDS} seconds.", group="Monitoring")
     st.fragment(_render_overview, run_every=OVERVIEW_REFRESH_SECONDS)()
 
 
@@ -762,6 +889,9 @@ def render_manage_personnel_view():
         portal=filtered_df["employee_id"].map(lambda e: account_states.get(e, portal_accounts.STATE_NONE)))
 
     _section("Active Roster")
+    for col in ("created_at", "updated_at"):  # the date is enough here (keeps the table on one screen)
+        if col in filtered_df.columns:
+            filtered_df[col] = filtered_df[col].astype(str).str[:10]
     st.dataframe(
         filtered_df,
         use_container_width=True,
@@ -884,10 +1014,12 @@ def render_tickets_view():
     _section("Pending Requests")
     if not pending:
         st.info("No pending requests.")
-    for ticket in pending:
+    for i, ticket in enumerate(pending):
         tid = ticket["id"]
         current = db.get_employee(ticket["employee_id"])
-        with st.container(border=True):
+        if i % 2 == 0:  # two cards per row: full-width cards were mostly empty on a desktop screen
+            row = st.columns(2)
+        with row[i % 2], st.container(border=True):
             # Names, IDs and reasons can come from employees (future portal), so they
             # are escaped: formatting characters or links in them are shown as text.
             st.markdown(
@@ -1677,9 +1809,9 @@ def render_analytics_view():
                 scorecard, hide_index=True, use_container_width=True,
                 column_config={
                     "Attendance %": st.column_config.ProgressColumn("Attendance %", min_value=0, max_value=100,
-                                                                    format="%.0f%%"),
+                                                                    format="%.0f%%", width="small"),
                     "On-time %": st.column_config.ProgressColumn("On-time %", min_value=0, max_value=100,
-                                                                 format="%.0f%%"),
+                                                                 format="%.0f%%", width="small"),
                 },
             )
             st.download_button(
@@ -1828,13 +1960,14 @@ def render_analytics_view():
                 st.caption("No upcoming scheduled classes or shifts in the next 7 days for the selected category.")
             else:
                 st.dataframe(
-                    upcoming_df,
+                    upcoming_df.drop(columns=["Category"]),  # filtered above; still in the CSV
                     hide_index=True,
                     use_container_width=True,
                     column_config={
                         "Chance of arriving late": st.column_config.ProgressColumn(
-                            "Chance of arriving late", min_value=0, max_value=100, format="%.0f%%"
+                            "Chance of arriving late", min_value=0, max_value=100, format="%.0f%%", width="small"
                         ),
+                        "Main reason": st.column_config.TextColumn(width="large"),
                     },
                 )
                 st.download_button(
@@ -1879,13 +2012,15 @@ def render_analytics_view():
             st.caption("No enrolled employees in the selected category.")
         else:
             st.dataframe(
-                retention_df,
+                retention_df.drop(columns=["Category"]),  # filtered above; still in the CSV
                 hide_index=True,
                 use_container_width=True,
                 column_config={
                     "Attention score": st.column_config.ProgressColumn(
-                        "Attention score", min_value=0, max_value=100, format="%.0f / 100"
+                        "Attention score", min_value=0, max_value=100, format="%.0f / 100", width="small"
                     ),
+                    "Why flagged": st.column_config.TextColumn(width="large"),
+                    "Suggested follow-up": st.column_config.TextColumn(width="large"),
                 },
             )
             st.download_button(
@@ -2057,7 +2192,8 @@ def render_export_view():
     with col_preview:
         _section("Live Data Preview", first=True)
         if has_filtered_records:
-            st.dataframe(filtered_export_df, use_container_width=True, hide_index=True)
+            preview = filtered_export_df[[c for c in LOG_DISPLAY_COLUMNS if c in filtered_export_df.columns]]
+            st.dataframe(preview.rename(columns=LOG_COLUMN_LABELS), use_container_width=True, hide_index=True)
         elif has_records:
             st.info("No records match the selected filter criteria.")
         else:
@@ -2108,9 +2244,11 @@ def render_leave_view():
         _section("Pending requests", first=True)
         if not pending:
             st.info("No pending leave requests.")
-        for r in pending:
+        for i, r in enumerate(pending):
             lid = r["id"]
-            with st.container(border=True):
+            if i % 2 == 0:  # two cards per row, like Tickets
+                row = st.columns(2)
+            with row[i % 2], st.container(border=True):
                 span = r["start_date"] if r["start_date"] == r["end_date"] else f"{r['start_date']} to {r['end_date']}"
                 st.markdown(
                     f"**Leave #{lid}** · {md_escape(r['employee_id'])} — {md_escape(r.get('employee_name') or 'Unknown')}  \n"
@@ -2164,7 +2302,8 @@ def render_leave_view():
         else:
             table = pd.DataFrame(leave)[list(LEAVE_TABLE_COLUMNS)].rename(columns=LEAVE_TABLE_COLUMNS)
             table["Status"] = table["Status"].str.capitalize()
-            st.dataframe(table, hide_index=True, use_container_width=True)
+            empty = [c for c in ("Decided by", "Note") if table[c].fillna("").astype(str).str.strip().eq("").all()]
+            st.dataframe(table.drop(columns=empty), hide_index=True, use_container_width=True)
             active = [r for r in leave if r["status"] in ("PENDING", "APPROVED")]
             if active:
                 c_pick, c_btn = st.columns([3, 1], vertical_alignment="bottom")
